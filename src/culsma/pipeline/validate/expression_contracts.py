@@ -512,6 +512,22 @@ def validate_source_partition_contract(
     defined_names: set[str] | None = None,
 ) -> list[Diagnostic]:
     diagnostics: list[Diagnostic] = []
+    group = GroupIndexValidator.classify_binding(
+        expr.source,
+        literal_bindings=literal_bindings,
+        expr_bindings=expr_bindings,
+        group_bindings=group_bindings,
+    )
+    source_call = ExprResolver.resolve_call_expr(expr.source, expr_bindings)
+    if (group is not None and group.kind != "unbound_parameter") or (
+        source_call is not None and source_call.name == "plate"
+    ):
+        diagnostics.append(Diagnostic(
+            code="SEM_SOURCE_PARTITION_SINGLE_CONTAINER_REQUIRED",
+            message="partition requires one source container. Select an individual well or group member before calling partition.",
+            span=expr.source.span or expr.span,
+            node_id=node_id,
+        ))
     diagnostics.extend(
         validate_expr_contracts(
             expr.source,

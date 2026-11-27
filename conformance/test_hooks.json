@@ -337,5 +337,8 @@
   ],
   "FRAC-DRIVE-164": [
     "tests/test_fractionation_drive.py"
+  ],
+  "PARTITION-SOURCE-168": [
+    "tests/language/groups/test_source_partition_receiver.py"
   ]
 }

@@ -196,6 +196,7 @@ class BindingValidator:
             return True
         return isinstance(resolved, IRCall) and resolved.name in {
             "AllocContainer",
+            "plate",
             "stream",
             "markers",
             "data_schema",

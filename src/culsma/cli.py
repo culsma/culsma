@@ -30,6 +30,7 @@ from culsma.runtime.state import init_state
 from culsma.runtime.user_result import build_unexecuted_report
 from culsma.pipeline.typecheck import typecheck
 from culsma.pipeline.validate import validate
+from culsma.pipeline.validate.validator import deduplicate_diagnostics
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -267,6 +268,8 @@ class TerminalResultFormatter:
             item for item in diagnostics
             if isinstance(item, dict) and "code" in item and "message" in item
         ]
+        for stage in ("validate", "typecheck"):
+            diagnostics.extend(item for item in self._bundle.get(stage, []) if item.get("severity") == "error")
         diagnostics.sort(key=lambda item: item.get("severity", "error") != "error")
         lines, seen, represented_alerts = [], set(), set()
         for diagnostic in diagnostics:
@@ -451,6 +454,7 @@ def execute_pipeline(
             raise RuntimeError("RUN_REPORT_MISSING: Runtime execution completed without a report")
         user_result = run_result.user_result
     else:
+        frontend_errors = [d for d in (*sem.diagnostics, *typ.diagnostics) if d.severity == "error"]
         run_result = SimpleNamespace(
             ok=False,
             diagnostics=list(plan.diagnostics),
@@ -460,7 +464,7 @@ def execute_pipeline(
         )
         user_result = build_unexecuted_report(
             ok=run_result.ok,
-            diagnostics=list(run_result.diagnostics),
+            diagnostics=deduplicate_diagnostics([*frontend_errors, *plan.diagnostics]),
             state=run_result.state,
             plan=plan,
             initial_material_state=initial_material_state,
