@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from culsma.driver.framework.contracts import DriverContext
-from culsma.driver.framework.mapping_core import value_to_text
+from culsma.domains.separation import MembraneType, FiltrationDrive
+from culsma.driver.framework.mapping_core import filtration_pair, value_to_text
 from culsma.driver.framework.models import MappingRecord
 
 _ACTION_BY_OP = {
@@ -62,13 +63,12 @@ class RobotBindingResolver:
 def action_for_record(record: MappingRecord) -> str:
     if record.semantic_op == "agit" and value_to_text(record.semantic_args.get("mode")) == "centrifuge":
         return "device.centrifuge.run"
-    if (
-        record.semantic_op == "sep"
-        and record.program_kind == "filtration_program"
-        and value_to_text(record.program_args.get("membrane")) == "adherent_cell_surface"
-        and value_to_text(record.program_args.get("drive")) == "cell_lifter"
-    ):
-        return "material.separate.surface_release"
+    if record.semantic_op == "sep" and record.program_kind == "filtration_program":
+        medium, drive = filtration_pair(record.program_args)
+        if medium is MembraneType.CONTAINER_SURFACE and drive is FiltrationDrive.CELL_LIFTER:
+            return "material.separate.surface_release"
+        if medium in {MembraneType.CONTAINER_SURFACE, MembraneType.GEL_MATRIX} and drive is FiltrationDrive.ASPIRATION:
+            return "material.separate"
     program_action = _ACTION_BY_PROGRAM_KIND.get(record.program_kind or "")
     if program_action is not None:
         return program_action

@@ -12,7 +12,9 @@ from culsma.domains.environment import (
 from culsma.enum_services import PARAMETER_CONTRACTS, PARAMETER_ENUM_TYPES
 from culsma.pipeline.external_inputs import ExternalInputResolver, ExternalInputScope, ExternalInputStatus, DeferredExternalEnum
 
-from dataclasses import dataclass
+from culsma.pipeline.quantity_evaluation import (
+    DeferredNumeric, InvalidNumeric, DeferredQuantity, evaluate_quantity,
+)
 from culsma.pipeline.expression_resolution import resolve_expression, ResolutionStatus
 
 from typing import Any, Literal
@@ -21,14 +23,12 @@ from culsma.common.content_contracts import CONTENT_ENUM_TYPES, parse_content_cl
 from culsma.common.diagnostics import Diagnostic
 from culsma.common.quantity_arithmetic import (
     UNIT_TO_DIMENSION, QuantityArithmeticError, QuantityDimension,
-    quantity_binary, quantity_parts, quantity_result_unit,
 )
 from culsma.pipeline.content_inputs import (
     ContentArgumentResolver, ContentArgumentScope, ContentInputSource, ContentResolutionIssue, DeferredContentEnum,
 )
 from culsma.pipeline.container_views import (
     classify_container_target_view, is_container_target_view,
-    is_container_contents_volume, is_material_concentration_read,
 )
 from culsma.pipeline.compat.content_taxonomy import normalize_content_classification
 from culsma.pipeline.content_vocab import ContentKind, ContentType, ContainerKind
@@ -64,28 +64,6 @@ _ENV_DIMENSION_DIAGNOSTICS = {
 }
 
 
-@dataclass(frozen=True)
-class DeferredNumeric:
-    """Numeric kind retained when control flow prevents static value inference."""
-
-    kind: str
-    unit: str | None = None
-    span: Any = None
-
-
-@dataclass(frozen=True)
-class InvalidNumeric:
-    """A known invalid calculation retained for the consuming slot's diagnostic."""
-
-    kind: str
-    error: QuantityArithmeticError
-
-
-class DeferredQuantity(Exception):
-    """A quantity has a known kind/dimension but no statically known value."""
-
-    def __init__(self, numeric: DeferredNumeric | None = None):
-        self.numeric = numeric or DeferredNumeric("unknown")
 
 
 _LEGACY_UNIT_ALIASES: dict[str, str] = {
@@ -455,7 +433,7 @@ class TypecheckExpressionServices:
         expr_bindings: dict[str, Any] | None = None,
     ) -> list[Diagnostic]:
         try:
-            resolved = self.evaluate_quantity(value, expr_bindings or {})
+            resolved = evaluate_quantity(value, expr_bindings or {})
         except DeferredQuantity as exc:
             resolved = exc.numeric
             if resolved.kind == "unknown" or (resolved.kind == "quantity" and resolved.unit is None):
@@ -524,62 +502,10 @@ class TypecheckExpressionServices:
             ]
         return []
 
-    def evaluate_quantity(self, value: Any, expr_bindings: dict[str, Any], seen: frozenset[Any] = frozenset()) -> IRQuantity | None:
-        if is_material_concentration_read(value, expr_bindings):
-            raise DeferredQuantity(DeferredNumeric("quantity", "mg_per_uL", value.span))
-        if isinstance(value, (IRIdentifier, IRMember)):
-            result = resolve_expression(value, expr_bindings, seen)
-            if result.status is ResolutionStatus.RESOLVED:
-                return self.evaluate_quantity(result.value, expr_bindings, result.visited)
-            if isinstance(value, IRMember) and is_container_contents_volume(value):
-                raise DeferredQuantity(DeferredNumeric("quantity", "uL", value.span))
-            if result.status is ResolutionStatus.DEFERRED:
-                raise DeferredQuantity()
-            return None
-        if isinstance(value, InvalidNumeric):
-            raise value.error
-        if isinstance(value, DeferredNumeric):
-            raise DeferredQuantity(value)
-        if isinstance(value, IRQuantity):
-            quantity_parts((value.value, value.unit) if value.unit is not None else value.value)
-            return value
-        if isinstance(value, IRUnary) and value.op == "-":
-            inner = self.evaluate_quantity(value.operand, expr_bindings, seen)
-            if inner is None:
-                return None
-            return IRQuantity(value=-inner.value, unit=inner.unit, span=value.span or inner.span)
-        if isinstance(value, IRBinary) and value.op in {"+", "-", "*", "/"}:
-            operands = []
-            for operand in (value.left, value.right):
-                try:
-                    operands.append(self.evaluate_quantity(operand, expr_bindings, seen))
-                except DeferredQuantity as exc:
-                    operands.append(exc.numeric)
-            left, right = operands
-            if left is None or right is None:
-                return None
-            if value.op == "/" and isinstance(right, IRQuantity) and right.value == 0:
-                raise QuantityArithmeticError("zero", "Division by zero in quantity expression")
-            deferred = [operand for operand in operands if isinstance(operand, DeferredNumeric)]
-            if deferred:
-                if any(operand.kind == "unknown" or (operand.kind == "quantity" and operand.unit is None)
-                       for operand in deferred):
-                    raise DeferredQuantity()
-                unit = quantity_result_unit(value.op, left.unit, right.unit)
-                raise DeferredQuantity(DeferredNumeric("quantity" if unit is not None else "int", unit))
-            result = quantity_binary(
-                value.op,
-                (left.value, left.unit) if left.unit is not None else left.value,
-                (right.value, right.unit) if right.unit is not None else right.value,
-            )
-            number, unit = result if isinstance(result, tuple) else (result, None)
-            return IRQuantity(value=number, unit=unit, span=value.span)
-        return None
-
     def numeric_binding(self, value: Any, expr_bindings: dict[str, Any]) -> IRQuantity | DeferredNumeric | InvalidNumeric | None:
         """Capture known values, defer unknown values, and preserve known errors."""
         try:
-            return self.evaluate_quantity(value, expr_bindings)
+            return evaluate_quantity(value, expr_bindings)
         except DeferredQuantity as exc:
             return exc.numeric if exc.numeric.kind in {"int", "quantity"} else None
         except QuantityArithmeticError as exc:
@@ -595,7 +521,7 @@ class TypecheckExpressionServices:
 
     def coerce_quantity_like(self, value: Any, expr_bindings: dict[str, Any] | None = None) -> IRQuantity | None:
         try:
-            return self.evaluate_quantity(value, expr_bindings or {})
+            return evaluate_quantity(value, expr_bindings or {})
         except (DeferredQuantity, QuantityArithmeticError):
             return None
 
@@ -1072,7 +998,7 @@ class TypecheckExpressionServices:
             if any(d.severity == "error" for d in diagnostics):
                 return diagnostics
             try:
-                value = self.evaluate_quantity(value, expr_bindings or {})
+                value = evaluate_quantity(value, expr_bindings or {})
             except DeferredQuantity as exc:
                 value = exc.numeric
                 if value.kind == "unknown" or value.unit is None:

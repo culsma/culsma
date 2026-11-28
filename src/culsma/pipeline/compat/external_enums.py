@@ -18,3 +18,14 @@ def resolve_legacy_enum(value: str | E, contract: EnumParameter[E]) -> E:
     if getattr(contract, 'allow_legacy_text', False) and value not in contract.wire_values:
         return value
     return contract.decode(value)
+
+
+def preserved_legacy_spelling(value, contract) -> str | None:
+    """Return a validated descriptor whose original text carries equipment detail."""
+    spellings = getattr(contract, "preserved_wire_values", ())
+    if isinstance(value, dict):
+        if value.get("kind") == "IRString":
+            value = value.get("value")
+        elif value.get("kind") == "IRIdentifier" and not value.get("bound"):
+            value = value.get("name")
+    return value if type(value) is str and value in spellings else None

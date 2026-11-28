@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from culsma.driver.framework.mapping_core import value_to_text
+from culsma.domains.separation import MembraneType, FiltrationDrive, FILTER_DESCRIPTIONS
+from culsma.driver.framework.mapping_core import filtration_pair, value_to_text
 from culsma.driver.framework.models import DriverProjection as HumanProjection
 from culsma.driver.framework.models import MappingRecord as HumanMappingRecord
 
@@ -231,16 +232,23 @@ def render_program_aware_separation_summary(record: HumanMappingRecord, sample: 
         return f"Run centrifuge on {sample} at {drive}."
     if record.semantic_op == "sep" and record.program_kind == "filtration_program":
         membrane = value_to_text(program_args.get("membrane"))
-        drive = value_to_text(program_args.get("drive"))
-        if membrane == "adherent_cell_surface" and drive == "cell_lifter":
+        medium, drive = filtration_pair(program_args)
+        if medium is MembraneType.CONTAINER_SURFACE and drive is FiltrationDrive.ASPIRATION:
+            return f"Aspirate the liquid from {sample}, leaving surface-bound material in place."
+        if medium is MembraneType.GEL_MATRIX and drive is FiltrationDrive.ASPIRATION:
+            return f"Aspirate the free liquid from the gel bath in {sample}."
+        if medium is MembraneType.CONTAINER_SURFACE and drive is FiltrationDrive.CELL_LIFTER:
             return f"Lift cells from the surface of {sample} into the liquid using a cell lifter."
-        return f"Separate {sample} across a {membrane} membrane using {drive} drive."
+        description = f"a {membrane} membrane" if membrane in FILTER_DESCRIPTIONS else "a filter membrane"
+        drive_text = drive.value if drive is not None else value_to_text(program_args.get("drive"))
+        return f"Separate {sample} across {description} using {drive_text} drive."
     if record.semantic_op == "sep" and record.program_kind == "centrifugal_filtration_program":
         membrane = value_to_text(program_args.get("membrane"))
         drive = value_to_text(program_args.get("drive"))
         duration = value_to_text(program_args.get("duration"))
         duration_suffix = f" for {duration}" if duration != "null" else ""
-        return f"Run centrifugal filtration on {sample} across a {membrane} membrane at {drive}{duration_suffix}."
+        description = f"a {membrane} membrane" if membrane in FILTER_DESCRIPTIONS else "a filter membrane"
+        return f"Run centrifugal filtration on {sample} across {description} at {drive}{duration_suffix}."
     if record.semantic_op == "sep" and record.program_kind == "phase_partition_program":
         solvent = value_to_text(program_args.get("solvent"))
         return f"Separate {sample} by solvent partition using {solvent}."

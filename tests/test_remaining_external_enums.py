@@ -26,7 +26,8 @@ class LabDataKind(DataKindBase):
 
 
 def source_for(operation, value, *, params='', prefix=''):
-    call = f'filtration_program(membrane="silica", drive={value})' if operation == 'filtration_program' else f'{operation}(kind={value})'
+    medium = 'MembraneType.CONTAINER_SURFACE' if value == 'FiltrationDrive.CELL_LIFTER' else '"silica"'
+    call = f'filtration_program(membrane={medium}, drive={value})' if operation == 'filtration_program' else f'{operation}(kind={value})'
     tail = 'let sample=tube(); let split=sep(sample=sample,program=value);' if operation == 'filtration_program' else ''
     return f'protocol T{params} {{ {prefix} let value={call}; {tail} }}'
 
@@ -76,15 +77,14 @@ def test_standard_and_compatible_source(operation, value, wire):
     json.dumps(result.user_result)
 
 
-@pytest.mark.parametrize('operation', ['filtration_program', 'data_ref', 'data_group_ref'])
+@pytest.mark.parametrize('operation', ['data_ref', 'data_group_ref'])
 @pytest.mark.parametrize('value', ['historical_label', '"historical_label"'])
 def test_unknown_old_text_remains_compatible(operation, value):
     result = run(plan=checked_plan(source_for(operation, value)), driver=StubDriver())
     assert result.ok, result.diagnostics
-    if operation != 'filtration_program':
-        reference = result.state.artifacts['local_bindings']['value']
-        assert reference['data_kind'] == 'historical_label'
-        assert 'data_kind_type' not in reference
+    reference = result.state.artifacts['local_bindings']['value']
+    assert reference['data_kind'] == 'historical_label'
+    assert 'data_kind_type' not in reference
 
 
 @pytest.mark.parametrize('operation,value,code', [

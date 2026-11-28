@@ -7,6 +7,7 @@ from culsma.driver.stub import StubDriver
 from culsma.common.quantity_arithmetic import UNIT_TO_DIMENSION, UNIT_SCALES
 from culsma.pipeline.typecheck.expressions import TypecheckExpressionServices
 from culsma.pipeline.plan.serialization import PlanExpressionSerializer
+from culsma.pipeline.quantity_evaluation import evaluate_quantity
 from culsma.frontend.resolver import resolve_files, resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -169,13 +170,11 @@ def test_record_projection_does_not_bypass_receiving_contracts(before, after, co
 
 def test_arithmetic_through_cyclic_bindings_terminates():
     from culsma.pipeline.ir_nodes import IRBinary
-    from culsma.pipeline.typecheck.expressions import TypecheckExpressionServices
-    services = TypecheckExpressionServices()
     arithmetic = IRBinary('+', IRIdentifier('amount'), IRQuantity(5, 'uL'))
-    assert services.evaluate_quantity(IRIdentifier('amount'), {'amount': arithmetic}) is None
+    assert evaluate_quantity(IRIdentifier('amount'), {'amount': arithmetic}) is None
     field = IRMember(IRIdentifier('config'), 'amount')
     record = IRRecord({'amount': IRBinary('+', field, IRQuantity(5, 'uL'))})
-    assert services.evaluate_quantity(field, {'config': record}) is None
+    assert evaluate_quantity(field, {'config': record}) is None
 
 
 
@@ -193,7 +192,7 @@ def test_every_supported_unit_survives_field_resolution_and_execution(unit, dime
     bindings = {s.name: s.value for s in statements}
     value = statements[-1].value
     services = TypecheckExpressionServices()
-    quantity = services.evaluate_quantity(value, bindings)
+    quantity = evaluate_quantity(value, bindings)
     assert quantity.value == 10
     assert quantity.unit == unit
     diagnostics = services.validate_quantity_dimensions(

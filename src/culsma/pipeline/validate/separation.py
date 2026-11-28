@@ -6,8 +6,10 @@ from typing import Any
 
 from culsma.common.diagnostics import Diagnostic
 from culsma.common.source import Span
+from culsma.common.quantity_arithmetic import QuantityArithmeticError
 from culsma.domains.material_allocation import allocation_ratio, validate_allocation_ratios
 from culsma.pipeline.ir_nodes import IRArg, IRCall, IRQuantity, IRRecord
+from culsma.pipeline.quantity_evaluation import evaluate_quantity, DeferredQuantity
 from culsma.pipeline.program_registry import get_separation_slot_contract
 
 from .resolution import ExprResolver
@@ -77,7 +79,7 @@ def validate_component_fates_contract(
             )
             continue
 
-        slot_values: dict[str, float] = {}
+        slot_values: dict[str, float | None] = {}
         invalid = False
         for output_name, raw_value in fate.entries.items():
             slot = aliases.get(output_name)
@@ -88,22 +90,6 @@ def validate_component_fates_contract(
                         (
                             f"component_fates entry '{component_id}' uses unknown output "
                             f"'{output_name}'; expected {', '.join(sorted(aliases))}"
-                        ),
-                        getattr(raw_value, "span", None) or fate.span or fate_arg.span or span,
-                        node_id,
-                    )
-                )
-                invalid = True
-                continue
-            ratio = static_allocation_ratio(raw_value, expr_bindings)
-            if ratio is None or ratio < 0.0 or ratio > 1.0:
-                diagnostics.append(
-                    _diagnostic(
-                        "SEM_SEPARATION_FATE_RULE_VALUE_INVALID",
-                        (
-                            f"component_fates ratio for '{component_id}.{output_name}' "
-                            "must be a unitless value from 0 to 1 or a percentage "
-                            "from 0% to 100%"
                         ),
                         getattr(raw_value, "span", None) or fate.span or fate_arg.span or span,
                         node_id,
@@ -122,7 +108,31 @@ def validate_component_fates_contract(
                 )
                 invalid = True
                 continue
-            slot_values[slot] = ratio
+            slot_values[slot] = None
+            reason = "must be a unitless value from 0 to 1 or a percentage from 0% to 100%"
+            try:
+                quantity = evaluate_quantity(raw_value, expr_bindings)
+                ratio = allocation_ratio(quantity.value, quantity.unit) if quantity is not None else None
+                if ratio is not None and 0 <= ratio <= 1:
+                    slot_values[slot] = ratio
+                    continue
+            except DeferredQuantity as pending:
+                missing = pending.names - defined_names
+                if missing:
+                    reason = f"refers to undefined names: {', '.join(sorted(missing))}"
+                elif pending.numeric.unit in (None, "%", "pct"):
+                    continue
+            except QuantityArithmeticError as error:
+                reason = f"cannot be evaluated: {error}"
+            diagnostics.append(
+                _diagnostic(
+                    "SEM_SEPARATION_FATE_RULE_VALUE_INVALID",
+                    f"component_fates ratio for '{component_id}.{output_name}' {reason}",
+                    getattr(raw_value, "span", None) or fate.span or fate_arg.span or span,
+                    node_id,
+                )
+            )
+            invalid = True
 
         if expected_slots - set(slot_values):
             diagnostics.append(
@@ -147,7 +157,10 @@ def validate_component_fates_contract(
 
 
 def static_allocation_ratio(value: Any, expr_bindings: dict[str, Any]) -> float | None:
-    value = ExprResolver.resolve_bound_expr(value, expr_bindings)
+    try:
+        value = evaluate_quantity(value, expr_bindings)
+    except (DeferredQuantity, QuantityArithmeticError):
+        return None
     if not isinstance(value, IRQuantity):
         return None
     return allocation_ratio(value.value, value.unit)

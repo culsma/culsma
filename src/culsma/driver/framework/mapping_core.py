@@ -6,6 +6,8 @@ from enum import Enum
 from culsma.common.enum_parameters import enum_wire_value
 from typing import Any
 
+from culsma.domains.separation import FILTRATION_DRIVES, MEMBRANES, FiltrationDriveBase, MembraneType
+from culsma.pipeline.external_boundary import DEFAULT_EXTERNAL_PARAMETER_NORMALIZER
 from culsma.pipeline.plan_nodes import PlanStep
 
 from .models import MappingRecord
@@ -46,6 +48,13 @@ def normalize_step(step: PlanStep) -> MappingRecord:
         env_targets=env_targets,
         trace_ref=trace_ref,
     )
+
+
+def filtration_pair(arguments: dict[str, Any]) -> tuple[MembraneType | None, FiltrationDriveBase | None]:
+    normalizer = DEFAULT_EXTERNAL_PARAMETER_NORMALIZER
+    medium = normalizer.resolve_member(arguments.get("membrane"), MEMBRANES)
+    drive = normalizer.resolve_member(arguments.get("drive"), FILTRATION_DRIVES)
+    return medium.value, drive.value if isinstance(drive.value, FiltrationDriveBase) else None
 
 
 def value_to_text(value: Any) -> str:

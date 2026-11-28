@@ -1041,7 +1041,9 @@ def test_sep_filtration_sends_liquid_to_filtrate_and_target_to_retentate():
     )
     state["content_registry"]["DNA"]["content_attrs"] = {"filter_retains": True}
     result = apply_step(
-        step=_sep_step(program_name="filtration_program"),
+        step=_sep_step(program_name="filtration_program", program_args_override=[
+            _ir_arg("membrane", _ir_string("filter")), _ir_arg("drive", _ir_string("pressure")),
+        ]),
         material_state=state,
     )
 

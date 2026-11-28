@@ -194,8 +194,8 @@ PROGRAM_REGISTRY: dict[str, ProgramSpec] = {
         family="sep",
         owners=("sep", "partition"),
         fields=(
-            _field("membrane", required=True, value_kind="text"),
-            _field("drive", required=True, value_kind="text"),
+            _field("membrane", required=True, value_kind="enum"),
+            _field("drive", required=True, value_kind="enum"),
         ),
         result_contract_key="sep_container_group",
         material_effect_kind="separation_fate",
@@ -206,7 +206,7 @@ PROGRAM_REGISTRY: dict[str, ProgramSpec] = {
         family="sep",
         owners=("sep", "partition"),
         fields=(
-            _field("membrane", required=True, value_kind="text"),
+            _field("membrane", required=True, value_kind="enum"),
             _field("drive", required=True, value_kind="quantity", dimension="centrifuge_speed"),
             _field("duration", value_kind="quantity", dimension=QuantityDimension.TIME),
         ),

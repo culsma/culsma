@@ -236,6 +236,8 @@ class ScientificModelMaterialAdapter:
                     ),
                     components=provider_components,
                     context={
+                        "filter_medium": "membrane" in operation_contract.preserved_association_slots,
+                        "gel_bath": operation_contract.gel_bath,
                         "free_phase_passes": {
                             component.entry_id: operation_contract.free_phase_passes
                             for component in provider_components

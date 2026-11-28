@@ -16,7 +16,7 @@ from culsma.pipeline.program_registry import (
     get_material_effect_kind,
     get_program_outputs,
 )
-from culsma.domains.separation import FiltrationDrive, FiltrationDriveBase
+from culsma.domains.separation import FiltrationDrive, FiltrationDriveBase, MEMBRANES, MembraneType
 from culsma.runtime.material.args import arg_string, call_arg_string, call_arg_value
 
 
@@ -30,16 +30,17 @@ class SeparationOperationContract:
     released_associations: frozenset[str]
     free_phase_passes: bool = False
     preservation_contract: dict[str, Any] | None = None
+    gel_bath: bool = False
 
     @staticmethod
     def is_surface_aspiration(program: dict[str, Any]) -> bool:
-        membrane = _normalized_token(call_arg_string(program, "membrane"))
+        membrane = call_arg_string(program, "membrane")
         drive = call_arg_value(program, "drive")
         # Typed extensions retain their own identity even if text normalization
         # would resemble a standard handling name. Old text keeps its behavior.
         aspiration = (drive is FiltrationDrive.ASPIRATION if isinstance(drive, FiltrationDriveBase)
                       else _normalized_token(arg_string(drive)) == "aspiration")
-        return membrane == "adherent_cell_surface" and aspiration
+        return membrane is not None and MEMBRANES.decode(membrane) is MembraneType.CONTAINER_SURFACE and aspiration
 
     @property
     def slot_contract(self) -> dict[str, str]:
@@ -57,6 +58,7 @@ class SeparationOperationContract:
             "preserved_association_slots": dict(self.preserved_association_slots),
             "released_associations": sorted(self.released_associations),
             "free_phase_passes": self.free_phase_passes,
+            "gel_bath": self.gel_bath,
             "preservation_contract": (
                 dict(self.preservation_contract)
                 if self.preservation_contract is not None
@@ -123,6 +125,7 @@ def resolve_separation_operation_contract(
     released: set[str] = set()
     preservation_contract: dict[str, Any] | None = None
     free_phase_passes = False
+    gel_bath = False
 
     if (
         len(outputs) != 2
@@ -141,8 +144,13 @@ def resolve_separation_operation_contract(
         preserved["pellet"] = CentrifugeProgramOutput.PELLET.part_id
     elif program_kind == "filtration_program":
         retained_part_id = FiltrationProgramOutput.RETENTATE.part_id
-        preserved["membrane"] = retained_part_id
-        if SeparationOperationContract.is_surface_aspiration(program):
+        description = call_arg_string(program, "membrane")
+        medium = MEMBRANES.decode(description) if description is not None else None
+        if medium is MembraneType.FILTER_MEMBRANE:
+            preserved["membrane"] = retained_part_id
+        elif medium is MembraneType.GEL_MATRIX:
+            gel_bath = call_arg_string(program, "drive") == FiltrationDrive.ASPIRATION.value
+        elif SeparationOperationContract.is_surface_aspiration(program):
             preserved["container_surface"] = retained_part_id
             free_phase_passes = True
     elif program_kind == "centrifugal_filtration_program":
@@ -170,6 +178,7 @@ def resolve_separation_operation_contract(
         preserved_association_slots=preserved,
         released_associations=frozenset(released),
         free_phase_passes=free_phase_passes,
+        gel_bath=gel_bath,
         preservation_contract=preservation_contract,
     )
 
@@ -335,6 +344,16 @@ def parse_explicit_content_fates(
                 )
                 invalid = True
                 continue
+            if slot in declared_names:
+                issues.append(
+                    SeparationRuleIssue(
+                        code="MAT_SEPARATION_FATE_RULE_SLOT_INVALID",
+                        message=f"component_fates entry '{component_id}' declares output slot {slot} more than once",
+                    )
+                )
+                invalid = True
+                continue
+            declared_names[slot] = slot_name
             value = runtime_allocation_ratio(raw_value)
             if value is None or value < 0.0 or value > 1.0:
                 issues.append(
@@ -345,19 +364,9 @@ def parse_explicit_content_fates(
                 )
                 invalid = True
                 continue
-            if slot in slot_values:
-                issues.append(
-                    SeparationRuleIssue(
-                        code="MAT_SEPARATION_FATE_RULE_SLOT_INVALID",
-                        message=f"component_fates entry '{component_id}' declares output slot {slot} more than once",
-                    )
-                )
-                invalid = True
-                continue
             slot_values[slot] = value
-            declared_names[slot] = slot_name
 
-        missing = expected_slots - set(slot_values)
+        missing = expected_slots - declared_names.keys()
         if missing:
             issues.append(
                 SeparationRuleIssue(

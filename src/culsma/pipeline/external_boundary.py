@@ -11,7 +11,7 @@ from culsma.enum_services import PARAMETER_ENUM_TYPES, PARAMETER_CONTRACTS, CALL
 from culsma.pipeline.external_inputs import (
     KNOWN_ENUM_TYPES, ExternalInputResolution, ExternalInputStatus, ExternalInputIssue,
 )
-from culsma.pipeline.compat.external_enums import resolve_legacy_enum
+from culsma.pipeline.compat.external_enums import preserved_legacy_spelling, resolve_legacy_enum
 from culsma.pipeline.environment_boundary import (  # public environment boundary
     EnvironmentParameterNormalizer, DEFAULT_ENVIRONMENT_PARAMETER_NORMALIZER,
 )
@@ -136,9 +136,17 @@ class ExternalParameterNormalizer:
                 result[name] = self.normalize_record(value, contract, runtime=runtime)
             elif contract is not None:
                 member = self.require_member(value, contract) if runtime else self.plan_member(value, contract)
-                if member is not None:
-                    resolved_values[name] = member
-                result[name] = value if member is None else member if runtime or not isinstance(member, Enum) else self.codec.encode(member)
+                if member is None:
+                    result[name] = value
+                    continue
+                resolved_values[name] = member
+                description = preserved_legacy_spelling(value, contract)
+                if description is not None:
+                    result[name] = description
+                elif runtime or not isinstance(member, Enum):
+                    result[name] = member
+                else:
+                    result[name] = self.codec.encode(member)
             else:
                 result[name] = self.normalize_tree(value, runtime=runtime)
         call_contract = self.call_contracts.get(operation)

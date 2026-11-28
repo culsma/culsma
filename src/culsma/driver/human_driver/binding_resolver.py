@@ -6,7 +6,8 @@ from typing import Any
 
 from culsma.driver.framework.contracts import DriverContext
 
-from .mapping_core import value_to_text
+from culsma.domains.separation import MembraneType, FiltrationDrive
+from culsma.driver.framework.mapping_core import filtration_pair, value_to_text
 from .models import HumanMappingRecord
 from .mutation_strategy import resolve_mutation_strategy
 
@@ -92,13 +93,12 @@ class HumanBindingResolver:
 def tool_label_for_record(record: HumanMappingRecord) -> str:
     if record.semantic_op == "agit" and value_to_text(record.semantic_args.get("mode")) == "centrifuge":
         return "manual centrifuge workflow"
-    if (
-        record.semantic_op == "sep"
-        and record.program_kind == "filtration_program"
-        and value_to_text(record.program_args.get("membrane")) == "adherent_cell_surface"
-        and value_to_text(record.program_args.get("drive")) == "cell_lifter"
-    ):
-        return "cell lifter"
+    if record.semantic_op == "sep" and record.program_kind == "filtration_program":
+        medium, drive = filtration_pair(record.program_args)
+        if medium is MembraneType.CONTAINER_SURFACE and drive is FiltrationDrive.CELL_LIFTER:
+            return "cell lifter"
+        if medium in {MembraneType.CONTAINER_SURFACE, MembraneType.GEL_MATRIX} and drive is FiltrationDrive.ASPIRATION:
+            return "manual aspiration workflow"
     program_label = _TOOL_BY_PROGRAM_KIND.get(record.program_kind or "")
     if program_label is not None:
         return program_label

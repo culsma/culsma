@@ -27,10 +27,11 @@ from culsma.pipeline.ir_nodes import (
     IRWithEnv,
 )
 from culsma.pipeline.program_registry import is_known_program_kind
+from culsma.pipeline.quantity_evaluation import DeferredNumeric, DeferredQuantity, evaluate_quantity
 
 from .context import TypecheckContext
 
-from .expressions import DEFAULT_TYPECHECK_EXPRESSION_SERVICES, DeferredNumeric, DeferredQuantity, TypecheckExpressionServices
+from .expressions import DEFAULT_TYPECHECK_EXPRESSION_SERVICES, TypecheckExpressionServices
 
 
 @dataclass
@@ -348,7 +349,7 @@ class StepTypecheckState(TypecheckStatementState):
 class StepTypecheckHandler(BaseTypecheckStatementHandler):
     def check_print_expression(self, expr: Any, stmt: IRStep, ctx: TypecheckContext) -> None:
         try:
-            self.services.evaluate_quantity(expr, ctx.expr_bindings)
+            evaluate_quantity(expr, ctx.expr_bindings)
         except DeferredQuantity:
             pass
         except QuantityArithmeticError as error:

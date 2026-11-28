@@ -49,6 +49,8 @@ def resolve_separation_fate_rule(
     program_kind: str,
     group: CalculationGroup,
     current_relation: str,
+    filter_medium: bool = False,
+    gel_bath: bool = False,
     free_phase_passes: bool = False,
     filter_retains: bool = False,
     is_magnetic_support: bool = False,
@@ -79,15 +81,15 @@ def resolve_separation_fate_rule(
             and surface_preserved
         ):
             return SeparationFateMatch("F_FIL_SURFACE_PRESERVE", (0.0, 1.0))
-        if current_relation == MaterialRelation.MEMBRANE_BOUND:
+        if filter_medium and current_relation == MaterialRelation.MEMBRANE_BOUND:
             return SeparationFateMatch("F_FIL_PRESERVE", (0.0, 1.0))
         if current_relation != MaterialRelation.FREE:
             return None
         if free_phase_passes:
             return SeparationFateMatch("F_FIL_FREE_PHASE", (1.0, 0.0))
-        if group is CalculationGroup.MOBILE_PHASE:
+        if (filter_medium or gel_bath) and group is CalculationGroup.MOBILE_PHASE:
             return SeparationFateMatch("F_FIL_MOBILE", (1.0, 0.0))
-        if filter_retains and group in {
+        if filter_medium and filter_retains and group in {
             CalculationGroup.SEDIMENTABLE_MATERIAL,
             CalculationGroup.CAPTURE_SUPPORT,
             CalculationGroup.CONTEXT_DEPENDENT_TARGET,

@@ -160,7 +160,7 @@ def test_table_2_returns_unresolved_for_composite_group_instead_of_guessing() ->
             "filtration_program",
             ("filtrate", "retentate"),
             _component(entry_id="PBS:0", kind="formulation", content_type="buffer"),
-            {},
+            {"filter_medium": True},
             {"0": 1.0, "1": 0.0},
         ),
         (
@@ -171,7 +171,7 @@ def test_table_2_returns_unresolved_for_composite_group_instead_of_guessing() ->
                 kind="bio_cellular",
                 content_type="cell_population",
             ),
-            {"filter_retains": {"CELLS:0": True}},
+            {"filter_medium": True, "filter_retains": {"CELLS:0": True}},
             {"0": 0.0, "1": 1.0},
         ),
         (
@@ -182,7 +182,7 @@ def test_table_2_returns_unresolved_for_composite_group_instead_of_guessing() ->
                 kind="bio_molecule_or_virus",
                 content_type="dna",
             ),
-            {"filter_retains": {"DNA:0": True}},
+            {"filter_medium": True, "filter_retains": {"DNA:0": True}},
             {"0": 0.0, "1": 1.0},
         ),
         (
@@ -217,7 +217,7 @@ def test_table_2_returns_unresolved_for_composite_group_instead_of_guessing() ->
                 content_type="buffer",
                 relation="membrane_bound",
             ),
-            {},
+            {"filter_medium": True},
             {"0": 0.0, "1": 1.0},
         ),
         (

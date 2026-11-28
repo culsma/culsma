@@ -750,3 +750,38 @@ def test_runtime_rejects_material_index_out_of_range() -> None:
     assert "MAT_MATERIAL_INDEX_OUT_OF_RANGE" in {
         diagnostic.code for diagnostic in result.diagnostics
     }
+
+
+@pytest.mark.parametrize("medium", ['"well_surface"', 'MembraneType.CONTAINER_SURFACE'])
+def test_wash_routes_bound_and_free_entries_of_the_same_antibody(medium):
+    source = f'''protocol Wash {{
+      let plate1 = plate(format = "96well", label = "WashPlate", capacity = 500uL);
+      let wells = plate1[A1];
+      let well = wells[0];
+      let input = tube(load = [content(kind = ContentKind.BIO_MOLECULE_OR_VIRUS,
+        type = ContentType.PROTEIN, code = "TEST_ANTIBODY"):10ug]);
+      well << [input];
+      let wash = filtration_program(membrane = {medium}, drive = FiltrationDrive.ASPIRATION);
+      sep(sample = well, program = wash,
+        component_fates = {{TEST_ANTIBODY: {{filtrate: 40%, retentate: 60%}}}},
+        transitions = [transition(subject = well.materials[0],
+          output = FiltrationProgramOutput.RETENTATE, to = MaterialRelation.CONTAINER_SURFACE)]);
+      let aliquot = tube();
+      aliquot << [well.contents[0]];
+      well << [aliquot];
+      sep(sample = well, program = wash);
+      let removed = tube();
+      removed << [well.contents[0]];
+    }}'''
+    result = run(plan=_plan(source), driver=StubDriver())
+    assert result.ok, result.diagnostics
+    state = result.state.artifacts["material_state"]
+    removed_id = state["bindings"]["removed"]
+    well_id, = [key for key, container in state["containers"].items()
+                if container.get("metadata", {}).get("kind") == "well"]
+    for container_id, amount, relation in [(removed_id, 0.004, "free"), (well_id, 0.006, "container_surface")]:
+        entries = state["containers"][container_id]["component_entries"]
+        entry, = [entry for entry in entries if entry["amount"] > 0]
+        assert (entry["content_ref"], entry["amount"], entry["relation"]) == ("TEST_ANTIBODY", amount, relation)
+        if relation == "container_surface":
+            assert entry["associated_with"] == well_id

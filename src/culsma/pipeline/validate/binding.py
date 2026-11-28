@@ -9,7 +9,10 @@ from typing import Any
 from culsma.pipeline.content_inputs import ContentArgumentResolver, ContentArgumentScope, ContentInputSource
 from culsma.common.diagnostics import Diagnostic
 from culsma.common.source import Span
+from culsma.common.value_contracts import VALUE_CONTRACTS
+from culsma.pipeline.expression_resolution import resolve_expression, ResolutionStatus
 from culsma.pipeline.ir_nodes import (
+    IRArg,
     IRCall,
     IRGroup,
     IRIdentifier,
@@ -56,18 +59,18 @@ class BindingValidator:
         if isinstance(resolved, IRString):
             reads = {}
         elif isinstance(resolved, IRCall):
-            reads = _surface_reads_from_current_call(
+            reads = surface_reads_from_current_call(
                 resolved,
                 literal_bindings=literal_bindings,
                 expr_bindings=expr_bindings,
             )
         else:
-            reads = _surface_reads_from_container_expr(
+            reads = surface_reads_from_container_expr(
                 resolved,
                 literal_bindings=literal_bindings,
                 expr_bindings=expr_bindings,
             )
-        return _validate_unbound_name_references_from_reads(
+        return validate_unbound_name_references_from_reads(
             reads,
             defined_names=defined_names,
             strict_mode=strict_mode,
@@ -87,16 +90,16 @@ class BindingValidator:
         if step.name not in _READOUT_FAMILY and step.name != "agit":
             return []
         reads: dict[str, Span | None] = {}
-        sample_arg = _find_arg(step, "sample")
+        sample_arg = _find_arg(step.args, "sample")
         if sample_arg is not None:
             reads.update(
-                _surface_reads_from_container_expr(
+                surface_reads_from_container_expr(
                     sample_arg.value,
                     literal_bindings=literal_bindings,
                     expr_bindings=expr_bindings,
                 )
             )
-        return _validate_unbound_name_references_from_reads(
+        return validate_unbound_name_references_from_reads(
             reads,
             defined_names=defined_names,
             strict_mode=strict_mode,
@@ -116,7 +119,7 @@ class BindingValidator:
         reads: dict[str, Span | None] = {}
         if stmt.target is not None:
             reads.update(
-                _surface_reads_from_container_expr(
+                surface_reads_from_container_expr(
                     stmt.target,
                     literal_bindings=literal_bindings,
                     expr_bindings=expr_bindings,
@@ -125,13 +128,13 @@ class BindingValidator:
         for source in stmt.sources:
             source_expr = source.left if isinstance(source, IRPair) else source
             reads.update(
-                _surface_reads_from_container_expr(
+                surface_reads_from_container_expr(
                     source_expr,
                     literal_bindings=literal_bindings,
                     expr_bindings=expr_bindings,
                 )
             )
-        return _validate_unbound_name_references_from_reads(
+        return validate_unbound_name_references_from_reads(
             reads,
             defined_names=defined_names,
             strict_mode=strict_mode,
@@ -151,13 +154,13 @@ class BindingValidator:
         reads: dict[str, Span | None] = {}
         for target in stmt.targets:
             reads.update(
-                _surface_reads_from_container_expr(
+                surface_reads_from_container_expr(
                     target,
                     literal_bindings=literal_bindings,
                     expr_bindings=expr_bindings,
                 )
             )
-        return _validate_unbound_name_references_from_reads(
+        return validate_unbound_name_references_from_reads(
             reads,
             defined_names=defined_names,
             strict_mode=strict_mode,
@@ -205,18 +208,19 @@ class BindingValidator:
         }
 
 
-def _surface_reads_from_container_expr(
+def surface_reads_from_container_expr(
     expr: Any,
     *,
     literal_bindings: dict[str, Any],
     expr_bindings: dict[str, Any],
 ) -> dict[str, Span | None]:
+    """Collect referenced names and their source locations from a container expression."""
     refs: dict[str, Span | None] = {}
     resolved = ExprResolver.resolve_bound_expr(expr, expr_bindings)
     if isinstance(resolved, IRGroup):
         for item in resolved.elements:
             refs.update(
-                _surface_reads_from_container_expr(
+                surface_reads_from_container_expr(
                     item,
                     literal_bindings=literal_bindings,
                     expr_bindings=expr_bindings,
@@ -229,14 +233,14 @@ def _surface_reads_from_container_expr(
             refs[value] = resolved.base.span or resolved.span
         return refs
     if isinstance(resolved, IRMember):
-        return _surface_reads_from_container_expr(
+        return surface_reads_from_container_expr(
             resolved.base,
             literal_bindings=literal_bindings,
             expr_bindings=expr_bindings,
         )
     if isinstance(resolved, IRSourcePartitionRef):
         refs.update(
-            _surface_reads_from_container_expr(
+            surface_reads_from_container_expr(
                 resolved.source,
                 literal_bindings=literal_bindings,
                 expr_bindings=expr_bindings,
@@ -252,25 +256,36 @@ def _surface_reads_from_container_expr(
     return refs
 
 
-def _surface_reads_from_current_call(
+def surface_reads_from_current_call(
     call: IRCall,
     *,
     literal_bindings: dict[str, Any],
     expr_bindings: dict[str, Any],
 ) -> dict[str, Span | None]:
+    """Collect names read by a receiver-based lookup or by a sample-taking call."""
+    contract = VALUE_CONTRACTS.resolve_call(call.name)
+    if contract is not None and contract.receiver_member and contract.accepts(call.args):
+        receiver = _find_arg(call.args, "self")
+        if receiver and isinstance(receiver.value, IRMember) and receiver.value.member == contract.receiver_member:
+            reads = {}
+            for arg in call.args:
+                result = resolve_expression(arg.value, expr_bindings)
+                if result.status is ResolutionStatus.DEFERRED and result.detail:
+                    reads[result.detail] = arg.span or call.span
+            return reads
     if call.name not in _SAMPLE_CALL_FAMILY:
         return {}
-    sample_arg = _find_arg_by_name(call.args, "sample")
+    sample_arg = _find_arg(call.args, "sample")
     if sample_arg is None:
         return {}
-    return _surface_reads_from_container_expr(
+    return surface_reads_from_container_expr(
         sample_arg.value,
         literal_bindings=literal_bindings,
         expr_bindings=expr_bindings,
     )
 
 
-def _validate_unbound_name_references_from_reads(
+def validate_unbound_name_references_from_reads(
     reads: dict[str, Span | None],
     *,
     defined_names: set[str],
@@ -278,6 +293,7 @@ def _validate_unbound_name_references_from_reads(
     node_id: str | None,
     default_span: Span | None,
 ) -> list[Diagnostic]:
+    """Report reads outside the current scope when strict binding checks are enabled."""
     diagnostics: list[Diagnostic] = []
     if not strict_mode:
         return diagnostics
@@ -295,15 +311,5 @@ def _validate_unbound_name_references_from_reads(
     return diagnostics
 
 
-def _find_arg(step: IRStep, name: str):
-    for arg in step.args:
-        if arg.name == name:
-            return arg
-    return None
-
-
-def _find_arg_by_name(args, name: str):
-    for arg in args:
-        if arg.name == name:
-            return arg
-    return None
+def _find_arg(args: list[IRArg], name: str) -> IRArg | None:
+    return next((arg for arg in args if arg.name == name), None)

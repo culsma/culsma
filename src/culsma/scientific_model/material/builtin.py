@@ -33,7 +33,7 @@ BUILTIN_MATERIAL_RULEBOOK_PROVIDER_ID = "culsma.builtin.material_rulebook"
 
 @dataclass(frozen=True)
 class BuiltinMaterialRulebookProvider:
-    provider_version: str = "1.0"
+    provider_version: str = "1.1"
 
     @property
     def descriptor(self) -> ProviderDescriptor:
@@ -98,6 +98,8 @@ class BuiltinMaterialRulebookProvider:
                 program_kind=payload.operation.program_kind,
                 group=classification.group,
                 current_relation=component.relationship.relation,
+                filter_medium=context_predicate(payload.context, "filter_medium", component.entry_id),
+                gel_bath=context_predicate(payload.context, "gel_bath", component.entry_id),
                 free_phase_passes=context_predicate(
                     payload.context, "free_phase_passes", component.entry_id
                 ),

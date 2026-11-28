@@ -110,6 +110,42 @@ PROGRAM_OUTPUT_TYPES = MappingProxyType({family.__name__: family for family in (
 )})
 
 
+class MembraneType(StrEnum):
+    CONTAINER_SURFACE = "container_surface"
+    FILTER_MEMBRANE = "filter_membrane"
+    GEL_MATRIX = "gel_matrix"
+
+
+FILTER_DESCRIPTIONS = frozenset({"filter", "silica", "pvdf", "pvdf_membrane", "cell_retention", "0.2um"})
+LEGACY_MEMBRANES = MappingProxyType({
+    **dict.fromkeys(sorted(FILTER_DESCRIPTIONS), MembraneType.FILTER_MEMBRANE),
+    "well_surface": MembraneType.CONTAINER_SURFACE,
+    "adherent_cell_surface": MembraneType.CONTAINER_SURFACE,
+    "gel_retention": MembraneType.GEL_MATRIX,
+})
+
+
+class MembraneParameter(EnumParameter[MembraneType]):
+    # Keep the original equipment description available to drivers and replay.
+    preserved_wire_values = FILTER_DESCRIPTIONS
+
+    def decode(self, value: str) -> MembraneType:
+        if type(value) is str and value in LEGACY_MEMBRANES:
+            return self.validate(LEGACY_MEMBRANES[value])
+        return super().decode(value)
+
+    @property
+    def wire_values(self) -> tuple[str, ...]:
+        return super().wire_values + tuple(
+            spelling for spelling, member in LEGACY_MEMBRANES.items()
+            if member in self.allowed_members
+        )
+
+
+MEMBRANES = MembraneParameter(MembraneType)
+CENTRIFUGAL_MEMBRANE = MembraneParameter(MembraneType, frozenset({MembraneType.FILTER_MEMBRANE}))
+
+
 class FiltrationDriveBase(Enum):
     """Python extensions declare filtration mechanisms, not centrifugal settings."""
 
@@ -118,6 +154,24 @@ class FiltrationDrive(FiltrationDriveBase):
     PRESSURE = 'pressure'
     ASPIRATION = 'aspiration'
     CELL_LIFTER = 'cell_lifter'
+
+
+class FiltrationPairRule:
+    parameters = frozenset({"membrane", "drive"})
+    standard_drives = MappingProxyType({
+        MembraneType.CONTAINER_SURFACE: frozenset({FiltrationDrive.ASPIRATION, FiltrationDrive.CELL_LIFTER}),
+        MembraneType.FILTER_MEMBRANE: frozenset({FiltrationDrive.ASPIRATION, FiltrationDrive.PRESSURE}),
+        MembraneType.GEL_MATRIX: frozenset({FiltrationDrive.ASPIRATION}),
+    })
+
+    def validate(self, values, present) -> None:
+        medium = MEMBRANES.validate(values["membrane"])
+        drive = FILTRATION_DRIVES.validate(values["drive"])
+        if drive in self.standard_drives[medium]:
+            return
+        if type(drive) is not FiltrationDrive and medium is MembraneType.FILTER_MEMBRANE:
+            return
+        raise ValueError(f"Unsupported filtration pair: MembraneType.{medium.name} with {type(drive).__name__}.{drive.name}")
 
 
 @dataclass(frozen=True)
@@ -152,7 +206,7 @@ FILTRATION_DRIVES = FiltrationDriveContract(STANDARD_FILTRATION_DRIVES)
 
 CALL_PARAMETER_CONTRACTS = MappingProxyType({
     'centrifuge_program': CallParameterContract({'keep_source': CENTRIFUGE_KEEP_SOURCE}, (CentrifugalDriveRule(),)),
-    'centrifugal_filtration_program': CallParameterContract({}, (CentrifugalDriveRule(),)),
+    'centrifugal_filtration_program': CallParameterContract({'membrane': CENTRIFUGAL_MEMBRANE}, (CentrifugalDriveRule(),)),
     'disrupt_program': CallParameterContract({'method': DISRUPTION_METHOD}),
-    'filtration_program': CallParameterContract({'drive': FILTRATION_DRIVES}),
+    'filtration_program': CallParameterContract({'membrane': MEMBRANES, 'drive': FILTRATION_DRIVES}, (FiltrationPairRule(),)),
 })
