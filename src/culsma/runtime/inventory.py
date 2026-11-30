@@ -1,19 +1,15 @@
-"""Read-only reconciliation of completed-run consumption with external inventory."""
+"""Read-only reconciliation of run input requirements with external inventory."""
 
 from __future__ import annotations
 
 from copy import deepcopy
+from math import isfinite
 from typing import Any
 
 
 INVENTORY_SNAPSHOT_SCHEMA = "culsma_inventory_snapshot_v1"
 INVENTORY_RECONCILIATION_SCHEMA = "culsma_inventory_reconciliation_v1"
 _AXES = ("volume_uL", "mass_mg", "count_cells")
-_CONSUMPTION_KEYS = {
-    "volume_uL": "consumed_uL",
-    "mass_mg": "consumed_mg",
-    "count_cells": "consumed_cells",
-}
 
 
 def unchecked_inventory_result(*, reason: str = "inventory_not_supplied") -> dict[str, Any]:
@@ -44,11 +40,15 @@ def reconcile_external_inventory(
         return updated
 
     available_by_name = _normalize_snapshot(snapshot)
-    consumption = _reagent_consumption(report)
+    requirements = inventory_requirements(report)
+    if requirements is None:
+        updated["external_inventory"] = unchecked_inventory_result(reason="input_requirements_unavailable")
+        return updated
+
     items: list[dict[str, Any]] = []
     shortages: list[dict[str, Any]] = []
 
-    for row in consumption:
+    for row in requirements:
         name = row.get("name")
         if not isinstance(name, str) or not name:
             continue
@@ -60,7 +60,7 @@ def reconcile_external_inventory(
         has_shortage = False
 
         for axis in _AXES:
-            required = _optional_quantity(row.get(_CONSUMPTION_KEYS[axis]))
+            required = _optional_quantity(row.get(axis))
             if required is None:
                 required_values[axis] = None
                 available_values[axis] = None
@@ -135,18 +135,24 @@ def _normalize_snapshot(snapshot: dict[str, Any]) -> dict[str, dict[str, float]]
                 raise ValueError(
                     f"INVENTORY_SNAPSHOT_INVALID: item '{name}' axis '{axis}' must be non-negative"
                 )
-            totals[axis] = totals.get(axis, 0.0) + value
+            total = totals.get(axis, 0.0) + value
+            if not isfinite(total):
+                raise ValueError(f"INVENTORY_SNAPSHOT_INVALID: total for {name!r} on {axis} must be finite")
+            totals[axis] = total
     return normalized
 
 
-def _reagent_consumption(report: dict[str, Any]) -> list[dict[str, Any]]:
+def inventory_requirements(report: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """An absent input inventory has unknown requirements; an empty one needs no stock."""
     materials = report.get("materials")
-    if not isinstance(materials, dict):
-        return []
-    rows = materials.get("reagent_consumption")
+    rows = materials.get("input_inventory") if isinstance(materials, dict) else None
     if not isinstance(rows, list):
-        return []
-    return [row for row in rows if isinstance(row, dict)]
+        return None
+    fields = {"volume_uL": "initial_uL", "mass_mg": "initial_mg", "count_cells": "initial_cells"}
+    return [
+        {"name": row.get("name"), **{axis: row.get(field) or None for axis, field in fields.items()}}
+        for row in rows if isinstance(row, dict)
+    ]
 
 
 def _optional_quantity(value: Any) -> float | None:

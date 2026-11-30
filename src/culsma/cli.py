@@ -658,7 +658,7 @@ def main() -> None:
         default=None,
         metavar="INVENTORY_JSON",
         help=(
-            "Optionally compare final reagent consumption with an external inventory JSON. "
+            "Optionally compare initial input requirements with an external inventory JSON. "
             "The legacy value-less form remains accepted."
         ),
     )

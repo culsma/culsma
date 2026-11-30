@@ -359,10 +359,10 @@ def _input_inventory(accounting: MaterialAccounting) -> list[InputInventoryRow]:
     rows = [
         InputInventoryRow(
             name=name,
-            initial_uL=round(volume_uL, 3),
+            initial_uL=volume_uL,
             initial_mL=round(volume_uL / 1000.0, 6),
-            initial_mg=round(mass_mg, 3),
-            initial_cells=round(count_cells, 3),
+            initial_mg=mass_mg,
+            initial_cells=count_cells,
         )
         for name, (volume_uL, mass_mg, count_cells) in totals.items()
     ]

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from culsma.pipeline.plan_nodes import PlanStep
+from culsma.runtime.material.movements import native_component_quantities
 from culsma.runtime.material.result import MaterialUpdateResult
 from culsma.runtime.material.ledger import container_count_cells
 from culsma.runtime.material.units import COUNT_TO_CELLS, MASS_TO_MG, VOLUME_TO_UL
@@ -40,22 +42,104 @@ class MaterialMovement:
     lot_allocations: dict[str, MaterialQuantity]
 
 
+class BalanceKey(NamedTuple):
+    lot_id: str
+    content_id: str | None
+    axis: str
+
+
+def quantities_by_lot(balances: dict[BalanceKey, float]) -> dict[str, MaterialQuantity]:
+    totals: dict[str, Counter[str]] = defaultdict(Counter)
+    for key, amount in balances.items():
+        totals[key.lot_id][key.axis] += amount
+    return {lot: MaterialQuantity(**axes) for lot, axes in totals.items()}
+
+
+def allocate_withdrawal(
+    balances: dict[BalanceKey, float], quantity: MaterialQuantity,
+    components: dict[str, dict[str, float]] | None,
+) -> Counter[BalanceKey]:
+    """Debit known components first. Split opaque withdrawals on their native lot axes."""
+    available: Counter[tuple[str | None, str]] = Counter()
+    for key, amount in balances.items():
+        available[key.content_id, key.axis] += amount
+
+    shares = {}
+    unresolved = not components
+    for content, axes in (components or {}).items():
+        for axis, amount in axes.items():
+            total = available[content, axis]
+            if total > 0 and amount <= total + EPSILON:
+                shares[content, axis] = min(1.0, amount / total)
+            elif amount > 0:
+                unresolved = True
+
+    moved: Counter[BalanceKey] = Counter()
+    matched: Counter[str] = Counter()
+    candidates: Counter[str] = Counter()
+    for key, amount in balances.items():
+        share = shares.get((key.content_id, key.axis))
+        if share is None:
+            candidates[key.axis] += amount
+        elif share > 0:
+            moved[key] = amount * share
+            matched[key.axis] += moved[key]
+
+    if unresolved:
+        # Carrier-volume lots can lack the solute mass axis. Preserve available
+        # evidence and apportion only the unmatched bulk quantity.
+        for key, amount in balances.items():
+            if (key.content_id, key.axis) in shares:
+                continue
+            outstanding = getattr(quantity, key.axis) - matched[key.axis]
+            if outstanding > 0:
+                moved[key] = amount * min(1.0, outstanding / candidates[key.axis])
+    return moved
+
+
 @dataclass
 class MaterialAccounting:
     input_lots: dict[str, InputLot] = field(default_factory=dict)
-    container_allocations: dict[str, dict[str, MaterialQuantity]] = field(default_factory=dict)
+    # Each current component retains its share of the original input lot.
+    balances: dict[str, Counter[BalanceKey]] = field(default_factory=dict)
     movements: list[MaterialMovement] = field(default_factory=list)
     consumed_allocations: dict[str, MaterialQuantity] = field(default_factory=dict)
 
     def register_input_lot(self, lot: InputLot) -> None:
         self.input_lots[lot.lot_id] = lot
-        allocations = self.container_allocations.setdefault(lot.container_id, {})
-        current = allocations.get(lot.lot_id, MaterialQuantity())
-        allocations[lot.lot_id] = MaterialQuantity(
-            volume_uL=current.volume_uL + lot.initial.volume_uL,
-            mass_mg=current.mass_mg + lot.initial.mass_mg,
-            count_cells=current.count_cells + lot.initial.count_cells,
-        )
+        balances = self.balances.setdefault(lot.container_id, Counter())
+        for axis, amount in vars(lot.initial).items():
+            if amount > 0:
+                balances[BalanceKey(lot.lot_id, lot.content_id, axis)] += amount
+
+    def replace_components(
+        self, container: str, replacements: dict[str | None, dict[str, dict[str, float]]],
+    ) -> None:
+        """Relabel attributable quantities in place, without recording a withdrawal."""
+        before = self.balances.get(container, {})
+        totals: Counter = Counter()
+        for key, amount in before.items():
+            totals[key.content_id, key.axis] += amount
+        after: Counter[BalanceKey] = Counter()
+        for key, amount in before.items():
+            if key.content_id not in replacements:
+                after[key] += amount
+                continue
+            products = replacements[key.content_id]
+            total = totals[key.content_id, key.axis]
+            declared = sum(axes.get(key.axis, 0.0) for axes in products.values())
+            # A replacement can be partial or change dimensions. Only attribute
+            # amounts supported on the original lot axis; keep the rest opaque.
+            if declared <= total + EPSILON:
+                for product, axes in products.items():
+                    share = amount * (axes.get(key.axis, 0.0) / max(total, declared))
+                    if share > 0:
+                        after[BalanceKey(key.lot_id, product, key.axis)] += share
+                amount *= max(0.0, 1.0 - declared / total)
+            if amount > EPSILON:
+                after[BalanceKey(key.lot_id, None, key.axis)] += amount
+        if after:
+            self.balances[container] = after
 
     def record_movement(
         self,
@@ -66,29 +150,17 @@ class MaterialAccounting:
         quantity: MaterialQuantity,
         component_quantities: dict[str, dict[str, float]] | None = None,
     ) -> None:
-        lot_allocations = self.withdraw_components(
-            source=source, quantity=quantity, component_quantities=component_quantities,
-        )
-        if not lot_allocations:
+        if source == destination:
+            return
+        moved = self.withdraw_balances(source, quantity, component_quantities)
+        if not moved:
             return
         if destination is not None:
-            target = self.container_allocations.setdefault(destination, {})
-            for lot_id, allocation in lot_allocations.items():
-                current = target.get(lot_id, MaterialQuantity())
-                target[lot_id] = MaterialQuantity(
-                    volume_uL=current.volume_uL + allocation.volume_uL,
-                    mass_mg=current.mass_mg + allocation.mass_mg,
-                    count_cells=current.count_cells + allocation.count_cells,
-                )
-        self.movements.append(
-            MaterialMovement(
-                step_id=step_id,
-                source=source,
-                destination=destination,
-                quantity=quantity,
-                lot_allocations=lot_allocations,
-            )
-        )
+            self.balances.setdefault(destination, Counter()).update(moved)
+        self.movements.append(MaterialMovement(
+            step_id=step_id, source=source, destination=destination,
+            quantity=quantity, lot_allocations=quantities_by_lot(moved),
+        ))
 
     def list_input_lots(self) -> list[InputLot]:
         return sorted(self.input_lots.values(), key=lambda lot: (lot.name, lot.lot_id))
@@ -96,87 +168,47 @@ class MaterialAccounting:
     def consumption_by_input(self) -> dict[str, MaterialQuantity]:
         return dict(self.consumed_allocations)
 
+    @property
+    def container_allocations(self) -> dict[str, dict[str, MaterialQuantity]]:
+        return {source: self.container_allocation(source) for source in self.balances}
+
     def container_allocation(self, container_id: str) -> dict[str, MaterialQuantity]:
-        return dict(self.container_allocations.get(container_id, {}))
+        return quantities_by_lot(self.balances.get(container_id, {}))
 
     def withdraw_components(
         self, *, source: str, quantity: MaterialQuantity,
         component_quantities: dict[str, dict[str, float]] | None,
     ) -> dict[str, MaterialQuantity]:
-        """Allocate known component lots by identity; preserve opaque-lot compatibility."""
-        allocations = self.container_allocations.get(source, {})
-        identities = {self.input_lots[lot_id].content_id for lot_id in allocations}
-        if not component_quantities or None in identities or not set(component_quantities).issubset(identities):
-            return self.withdraw(source=source, quantity=quantity)
-        # Older solution loads can describe a content lot by carrier volume,
-        # while its current material entry is quantified by solute mass.
-        # Do not silently drop such provenance when the axes are incompatible.
-        for content_id, axes in component_quantities.items():
-            for axis, amount in axes.items():
-                available = sum(getattr(item, axis) for lot_id, item in allocations.items()
-                                if self.input_lots[lot_id].content_id == content_id)
-                if amount > available + EPSILON:
-                    return self.withdraw(source=source, quantity=quantity)
-        moved = {}
-        for content_id, axes in component_quantities.items():
-            moved.update(self.withdraw(source=source, quantity=MaterialQuantity(**axes), content_id=content_id))
-        return moved
+        return quantities_by_lot(self.withdraw_balances(source, quantity, component_quantities))
 
     def withdraw(
         self, *, source: str, quantity: MaterialQuantity, content_id: str | None = None,
     ) -> dict[str, MaterialQuantity]:
-        allocations = self.container_allocations.get(source)
-        if not allocations:
-            return {}
-        selected = {lot_id: item for lot_id, item in allocations.items()
-                    if content_id is None or self.input_lots[lot_id].content_id == content_id}
-        total_volume = sum(item.volume_uL for item in selected.values())
-        total_mass = sum(item.mass_mg for item in selected.values())
-        total_cells = sum(item.count_cells for item in selected.values())
-        moved: dict[str, MaterialQuantity] = {}
-        for lot_id, current in selected.items():
-            moved_volume = (
-                min(current.volume_uL, quantity.volume_uL * current.volume_uL / total_volume)
-                if total_volume > EPSILON and quantity.volume_uL > EPSILON
-                else 0.0
-            )
-            moved_mass = (
-                min(current.mass_mg, quantity.mass_mg * current.mass_mg / total_mass)
-                if total_mass > EPSILON and quantity.mass_mg > EPSILON
-                else 0.0
-            )
-            moved_cells = (
-                min(current.count_cells, quantity.count_cells * current.count_cells / total_cells)
-                if total_cells > EPSILON and quantity.count_cells > EPSILON
-                else 0.0
-            )
-            if moved_volume <= EPSILON and moved_mass <= EPSILON and moved_cells <= EPSILON:
-                continue
-            allocation = MaterialQuantity(volume_uL=moved_volume, mass_mg=moved_mass, count_cells=moved_cells)
-            moved[lot_id] = allocation
-            remaining = MaterialQuantity(
-                volume_uL=max(0.0, current.volume_uL - moved_volume),
-                mass_mg=max(0.0, current.mass_mg - moved_mass),
-                count_cells=max(0.0, current.count_cells - moved_cells),
-            )
-            if (
-                remaining.volume_uL <= EPSILON
-                and remaining.mass_mg <= EPSILON
-                and remaining.count_cells <= EPSILON
-            ):
-                allocations.pop(lot_id, None)
-            else:
-                allocations[lot_id] = remaining
-            lot = self.input_lots.get(lot_id)
-            if lot is not None and lot.container_id == source:
-                consumed = self.consumed_allocations.get(lot_id, MaterialQuantity())
-                self.consumed_allocations[lot_id] = MaterialQuantity(
-                    volume_uL=min(lot.initial.volume_uL, consumed.volume_uL + moved_volume),
-                    mass_mg=min(lot.initial.mass_mg, consumed.mass_mg + moved_mass),
-                    count_cells=min(lot.initial.count_cells, consumed.count_cells + moved_cells),
-                )
-        if not allocations:
-            self.container_allocations.pop(source, None)
+        moved = self.withdraw_balances(source, quantity, None, content_id=content_id)
+        return quantities_by_lot(moved)
+
+    def withdraw_balances(
+        self, source: str, quantity: MaterialQuantity,
+        component_quantities: dict[str, dict[str, float]] | None, *, content_id: str | None = None,
+    ) -> Counter[BalanceKey]:
+        balances = self.balances.get(source, Counter())
+        selected = {key: amount for key, amount in balances.items()
+                    if content_id is None or key.content_id == content_id}
+        moved = allocate_withdrawal(selected, quantity, component_quantities)
+        for key, debit in moved.items():
+            balances[key] -= debit
+            if balances[key] <= EPSILON:
+                del balances[key]
+        if not balances:
+            self.balances.pop(source, None)
+        for lot_id, debit in quantities_by_lot(moved).items():
+            lot = self.input_lots[lot_id]
+            if lot.container_id == source:
+                current = self.consumed_allocations.get(lot_id, MaterialQuantity())
+                self.consumed_allocations[lot_id] = MaterialQuantity(**{
+                    axis: min(getattr(lot.initial, axis), getattr(current, axis) + amount)
+                    for axis, amount in vars(debit).items()
+                })
         return moved
 
 
@@ -197,6 +229,7 @@ class MaterialAccountingRecorder:
                     initial=quantity,
                 )
             )
+            accounting.replace_components(container_id, {None: native_component_quantities(raw)})
         return accounting
 
     def record(
@@ -211,6 +244,16 @@ class MaterialAccountingRecorder:
         delta = result.delta
         if delta.get("op") == "LoadContent":
             self._record_load(step=step, delta=delta, state=result.material_state, accounting=accounting)
+            return
+        if delta.get("op") == "replace":
+            container = delta["container_id"]
+            products = native_component_quantities(result.material_state["containers"][container])
+            accounting.replace_components(container, {
+                record["retired_entry"]["content_ref"]: {
+                    entry: products[entry] for entry in record["product_entry_ids"] if entry in products
+                }
+                for record in delta["replacements"]
+            })
             return
         for movement in result.movements:
             accounting.record_movement(

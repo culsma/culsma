@@ -12,17 +12,17 @@ def _report(*, ok: bool = True) -> dict:
         "schema": "lab_report_v1",
         "execution": {"ok": ok},
         "materials": {
-            "reagent_consumption": [
+            "input_inventory": [
                 {
                     "name": "CellStock",
-                    "consumed_uL": 80.0,
-                    "consumed_mg": None,
-                    "consumed_cells": 100000.0,
+                    "initial_uL": 80.0,
+                    "initial_mg": None,
+                    "initial_cells": 100000.0,
                 },
                 {
                     "name": "BufferStock",
-                    "consumed_uL": 50.0,
-                    "consumed_mg": None,
+                    "initial_uL": 50.0,
+                    "initial_mg": None,
                 },
             ]
         },
@@ -103,3 +103,20 @@ def test_inventory_reconciliation_rejects_negative_availability():
                 ],
             },
         )
+
+
+def test_legacy_consumption_only_report_cannot_establish_stock_sufficiency():
+    report = _report()
+    report["materials"] = {"reagent_consumption": [{"name": "Blood", "consumed_uL": 99.0}]}
+    snapshot = {"items": [{"name": "Blood", "available": {"volume_uL": 99.99}}]}
+    result = reconcile_external_inventory(report=report, snapshot=snapshot)["external_inventory"]
+    assert (result["checked"], result["sufficient"], result["reason"]) == (
+        False, None, "input_requirements_unavailable",
+    )
+
+
+@pytest.mark.parametrize("values", [[float("nan")], [float("inf")], [1e308, 1e308]])
+def test_external_stock_requires_finite_totals(values):
+    snapshot = {"items": [{"name": "Stock", "available": {"volume_uL": value}} for value in values]}
+    with pytest.raises(ValueError, match="must be finite"):
+        reconcile_external_inventory(report=_report(), snapshot=snapshot)

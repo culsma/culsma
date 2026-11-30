@@ -234,9 +234,9 @@ protocol InventoryResult {
         {
             "name": "Stock",
             "sufficient": False,
-            "required": {"volume_uL": 5.0, "mass_mg": None, "count_cells": None},
+            "required": {"volume_uL": 10.0, "mass_mg": None, "count_cells": None},
             "available": {"volume_uL": 2.0, "mass_mg": None, "count_cells": None},
-            "shortage": {"volume_uL": 3.0, "mass_mg": None, "count_cells": None},
+            "shortage": {"volume_uL": 8.0, "mass_mg": None, "count_cells": None},
             "remaining": {"volume_uL": 0.0, "mass_mg": None, "count_cells": None},
         }
     ]
