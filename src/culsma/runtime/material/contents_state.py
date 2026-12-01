@@ -9,6 +9,7 @@ from typing import Any
 from .unknown_quantity import container_has_unknown
 
 from culsma.common.diagnostics import Diagnostic
+from culsma.domains.constraints import ConstraintRequirement
 from culsma.domains.agitation import AgitationMode
 from culsma.domains.agitation.contracts import validate_agitation_target
 from culsma.domains.environment import EnvironmentKey
@@ -76,6 +77,7 @@ from culsma.runtime.material.suspension import (
     refresh_cell_suspension_relationship_record,
     resolve_count_aliquot,
     transferred_cell_material_state,
+    update_separation_dispersion,
 )
 from culsma.runtime.material.units import COUNT_TO_CELLS, MASS_TO_MG, VOLUME_TO_UL
 
@@ -125,15 +127,39 @@ def is_container_contents_index(value: Any) -> bool:
     return isinstance(base, dict) and base.get("kind") == "IRMember" and base.get("member") == "contents"
 
 
-def invalidate_contents_state(state: dict[str, Any], container_id: str, *, reason: str) -> None:
-    contents_states = state.get("contents_states")
-    if not isinstance(contents_states, dict):
+def invalidate_contents_state(
+    state: dict[str, Any], container_id: str, *, reason: str,
+    disturbed_entries: set[str] | None = None, disturb_material: bool = False,
+) -> None:
+    records = state.get("contents_states")
+    record = records.get(container_id) if isinstance(records, dict) else None
+    if isinstance(record, dict):
+        record["valid"] = False
+        record["invalid_reason"] = reason
+    if disturb_material or disturbed_entries:
+        sample = container(state, container_id)
+        if sample is not None:
+            update_separation_dispersion(state, sample, mixed=False, affected_ids=disturbed_entries)
+
+
+def invalidate_after_liquid_addition(
+    state: dict[str, Any], target_id: str, *, before: dict[str, Any] | None,
+    increases: dict[str, dict[str, float]], step: PlanStep,
+) -> None:
+    """Expire only pellet associations already present in the receiving container."""
+    if not before or not any(axes.get("volume_uL", 0) > 0 for axes in increases.values()):
         return
-    record = contents_states.get(container_id)
-    if not isinstance(record, dict):
+    records = state.get("contents_states")
+    record = records.get(target_id) if isinstance(records, dict) else None
+    constraint = (step.gate or {}).get("constraint") or {}
+    if isinstance(record, dict) and record.get("valid"):
         return
-    record["valid"] = False
-    record["invalid_reason"] = reason
+    if ConstraintRequirement.PRESERVE_LAYERING.value in constraint.get("requirements", []):
+        return
+    pellet_ids = {entry["entry_id"] for entry in container_component_entries(before)
+                  if entry.get("relation") == "pellet"}
+    if pellet_ids:
+        invalidate_contents_state(state, target_id, reason="liquid_addition", disturbed_entries=pellet_ids)
 
 
 def apply_target_addition_impact(
@@ -212,12 +238,15 @@ def moved_snapshot_from_explicit(
 
 
 def mark_contents_state_mixed(state: dict[str, Any], container_id: str, *, step_id: str) -> dict[str, Any]:
+    sample = container(state, container_id)
+    dispersion_changed = sample is not None and update_separation_dispersion(state, sample, mixed=True)
     contents_states = state.get("contents_states")
-    if not isinstance(contents_states, dict):
-        return {"action": "none", "reason": "no_contents_states"}
-    record = contents_states.get(container_id)
+    record = contents_states.get(container_id) if isinstance(contents_states, dict) else None
     if not isinstance(record, dict) or record.get("valid") is False:
-        return {"action": "none", "reason": "no_valid_contents_state"}
+        if dispersion_changed:
+            return {"action": "mixed", "reason": "explicit_mixing"}
+        reason = "no_valid_contents_state" if isinstance(contents_states, dict) else "no_contents_states"
+        return {"action": "none", "reason": reason}
     previous_kind = record.get("kind")
     record["valid"] = False
     record["invalid_reason"] = "explicit_mixing"
@@ -646,9 +675,9 @@ class MaterialIndexedPartsStateManager:
                 return result
             working = result.material_state
             diagnostics.extend(result.diagnostics)
-            applied_sources.append({**result.delta, "component_quantities": component_quantity_increase(
-                target_before, container(working, target_id),
-            )})
+            increases = component_quantity_increase(target_before, container(working, target_id))
+            invalidate_after_liquid_addition(working, target_id, before=target_before, increases=increases, step=step)
+            applied_sources.append({**result.delta, "component_quantities": increases})
 
         return MaterialUpdateResult(
             material_state=working,
@@ -981,7 +1010,7 @@ class MaterialIndexedPartsStateManager:
         return {"action": "preserve_remove_from_part", "slot": selection.slot}
 
     def record_self_transfer_disturbance(self, *, state: dict[str, Any], selection: ContentsPartSelection) -> dict[str, Any]:
-        invalidate_contents_state(state, selection.source_id, reason="contents_self_transfer")
+        invalidate_contents_state(state, selection.source_id, reason="contents_self_transfer", disturb_material=True)
         return {"action": "stale", "reason": "contents_self_transfer", "slot": selection.slot}
 
     def record_target_addition_impact(

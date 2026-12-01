@@ -8,11 +8,12 @@ from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
-from culsma.runtime.material.movements import component_quantity_increase
 
 from culsma.common.diagnostics import Diagnostic
 from culsma.pipeline.plan_nodes import PlanStep
 from culsma.runtime.material.contents_state import (
+    MaterialIndexedPartsStateManager,
+    mark_contents_state_mixed,
     apply_target_addition_impact,
     invalidate_contents_state,
     moved_snapshot_from_delta,
@@ -39,7 +40,6 @@ from culsma.runtime.material.refs import (
     is_unit_ref,
     ref_display,
     resolve_source_ref,
-    resolve_target_ref,
 )
 from culsma.runtime.material.result import MaterialUpdateResult
 from culsma.runtime.material.precision import resolve_available_amount
@@ -144,6 +144,8 @@ class QuantifiedContainerSourceHandler(MutationSourceHandler):
                 f"Unknown mutation source '{ref_display(left)}'",
             )
         if source_id == ctx.target_id:
+            if qty["unit"] in VOLUME_TO_UL:
+                return self.apply_self_volume_transfer(ctx, source_id, qty)
             return MaterialUpdateResult(
                 material_state=ctx.state,
                 diagnostics=[],
@@ -160,7 +162,12 @@ class QuantifiedContainerSourceHandler(MutationSourceHandler):
         )
         if not transfer.ok:
             return transfer
-        invalidate_contents_state(transfer.material_state, source_id, reason="whole_container_transfer")
+        if qty["value"] == 0:
+            return MaterialUpdateResult(material_state=transfer.material_state, diagnostics=transfer.diagnostics, delta={
+                "mode": "quantified", "source": source_id, "target": ctx.target_id,
+                "qty": qty, "transfer_delta": transfer.delta,
+            })
+        invalidate_contents_state(transfer.material_state, source_id, reason="whole_container_transfer", disturb_material=True)
         moved_snapshot = moved_snapshot_from_delta(source_before, transfer.delta)
         target_impact = apply_target_addition_impact(
             step=ctx.step,
@@ -183,6 +190,27 @@ class QuantifiedContainerSourceHandler(MutationSourceHandler):
                 },
             },
         )
+
+    def apply_self_volume_transfer(
+        self, ctx: MutationSourceContext, source_id: str, qty: dict[str, Any],
+    ) -> MaterialUpdateResult:
+        """Validate the requested stroke before updating same-container mixing."""
+        requested_uL = qty["value"] * VOLUME_TO_UL[qty["unit"]]
+        if requested_uL < 0:
+            return diagnostic_result(ctx.step, ctx.state, "MAT_UNSUPPORTED_UNIT", "Negative transfer amount is not allowed")
+        sample = container(ctx.state, source_id)
+        if sample is None:
+            return diagnostic_result(ctx.step, ctx.state, "MAT_BINDING_NOT_FOUND", f"Unknown source '{source_id}'")
+        available_uL = container_component_quantity_total(sample, "volume")
+        if resolve_available_amount(requested_uL, available_uL) is None:
+            return diagnostic_result(ctx.step, ctx.state, "MAT_INSUFFICIENT_VOLUME", f"Insufficient source volume in '{source_id}'")
+        delta = {"mode": "quantified_self_noop", "source": source_id, "target": ctx.target_id, "qty": qty}
+        if requested_uL > 0:
+            impact = mark_contents_state_mixed(ctx.state, source_id, step_id=ctx.step.step_id)
+            delta["contents_state_impact"] = impact
+            if impact.get("action") == "mixed":
+                delta["mode"] = "self_mix"
+        return MaterialUpdateResult(material_state=ctx.state, diagnostics=[], delta=delta)
 
 
 class UnitCollectSourceHandler(MutationSourceHandler):
@@ -301,7 +329,7 @@ class FullContainerSourceHandler(MutationSourceHandler):
             ctx.target_id,
             forced_state=merged_cell_material_state(target, moved_cell_state),
         )
-        invalidate_contents_state(ctx.state, source_id, reason="whole_container_transfer")
+        invalidate_contents_state(ctx.state, source_id, reason="whole_container_transfer", disturb_material=True)
         moved_snapshot = moved_snapshot_from_explicit(source_before, ratio=1.0)
         target_impact = apply_target_addition_impact(
             step=ctx.step,
@@ -351,53 +379,7 @@ def apply_mutation(
     *,
     material_effect_adapter: ScientificModelMaterialAdapter | None = None,
 ) -> MaterialUpdateResult:
-    target_expr = step.args.get("target")
-    source_exprs = step.args.get("sources")
-    if not isinstance(source_exprs, list):
-        return diagnostic_result(step, state, "MAT_BINDING_NOT_FOUND", "Mutation requires source list")
-
-    target_id = resolve_target_ref(state, target_expr)
-    if target_id is None:
-        return diagnostic_result(
-            step,
-            state,
-            "MAT_BINDING_NOT_FOUND",
-            f"Unknown mutation target '{ref_display(target_expr)}'",
-        )
-
-    working = deepcopy(state)
-    applied_sources: list[dict[str, Any]] = []
-    diagnostics: list[Diagnostic] = []
-    dispatcher = MutationSourceDispatcher()
-    for source_ordinal, source_expr in enumerate(source_exprs):
-        target_before = deepcopy(container(working, target_id))
-        result = dispatcher.apply(
-            MutationSourceContext(
-                step=step,
-                state=working,
-                target_id=target_id,
-                source_expr=source_expr,
-                source_ordinal=source_ordinal,
-                material_effect_adapter=material_effect_adapter,
-            )
-        )
-        if not result.ok:
-            return result
-        working = result.material_state
-        diagnostics.extend(result.diagnostics)
-        applied_sources.append({**result.delta, "component_quantities": component_quantity_increase(
-            target_before, container(working, target_id),
-        )})
-
-    return MaterialUpdateResult(
-        material_state=working,
-        diagnostics=diagnostics,
-        delta={
-            "op": "Mutation",
-            "target": target_id,
-            "sources": applied_sources,
-        },
-    )
+    return MaterialIndexedPartsStateManager(material_effect_adapter).apply_mutation_transition(step, state)
 
 
 def is_source_partition_ref(value: Any) -> bool:

@@ -3581,7 +3581,7 @@ protocol T {
         if relationship.get("subtype") == "cell_suspension"
     )
     assert cell_relationship["material_state"] == "pellet"
-    assert cell_relationship["transferability"] == "non_homogeneous"
+    assert cell_relationship["transferability"] == "proportional_aliquot"
 
 
 def test_runtime_centrifuge_supernatant_report_does_not_select_zero_cell_component():
@@ -3611,7 +3611,7 @@ protocol T returns (clarified) {
     assert "count_cells" not in clarified
 
 
-def test_runtime_rejects_count_aliquot_from_centrifuge_pellet():
+def test_runtime_count_aliquot_from_centrifuge_pellet_without_carrier():
     plan = _build_plan_from_source(
         """
 protocol T {
@@ -3628,8 +3628,10 @@ protocol T {
 
     result = run(plan=plan, driver=StubDriver())
 
-    assert not result.ok
-    assert "MAT_COUNT_TRANSFER_SOURCE_NOT_SUSPENSION" in [d.code for d in result.diagnostics]
+    assert result.ok, [d.to_dict() for d in result.diagnostics]
+    target = _container_by_label(result.state.artifacts["material_state"]["containers"], "Target")
+    assert target["component_quantities"]["RPE1"]["value"] == 25000
+    assert target["volume_uL"] == 0
 
 
 @pytest.mark.parametrize("use_contents", [False, True])
@@ -4755,3 +4757,110 @@ protocol T {
     assert [step.op for step in steps] == ["AllocContainer", "agit"]
     agit_step = next(step for step in steps if step.op == "agit")
     assert result.state.step_status[agit_step.step_id] == "completed"
+
+
+@pytest.mark.parametrize(("probe", "state_after_sampling"), [
+    ("", "unconfirmed"),
+    ("cells << [buffer:0uL];", "unconfirmed"),
+    ("cells << [buffer:500uL];", "unconfirmed"),
+    ("cells << [buffer:500uL]; cells << [cells:0uL];", "unconfirmed"),
+    ("cells << [buffer:500uL]; cells << [cells:400uL];", "suspension"),
+    ('cells << [buffer:500uL]; agit(sample = cells, mode = "vortex", duration = 5s);', "suspension"),
+])
+def test_separated_cell_aliquot_tracks_current_dispersion(probe, state_after_sampling):
+    plan = _build_plan_from_source("""
+protocol T {
+  let cells = tube(label = "Cells", capacity = 2mL, load = [
+    content(kind = bio_cellular, type = cell_population, code = "PBMC"):1000000cells,
+    content(kind = formulation, type = medium, code = "MEDIUM"):1mL
+  ]);
+  let buffer = tube(label = "Buffer", capacity = 1mL, load = [
+    content(kind = formulation, type = ContentType.BUFFER, code = "BUF"):500uL
+  ]);
+  let parts = sep(sample = cells, program = centrifuge_program(drive = 300g, keep_source = "pellet"),
+    component_fates = {PBMC: {supernatant: 0%, pellet: 100%}, MEDIUM: {supernatant: 100%, pellet: 0%}});
+  let waste = tube(label = "Waste", capacity = 2mL);
+  waste << [parts[0]];
+  """ + probe + """
+  let target = tube(label = "Aliquot", capacity = 1mL);
+  target << [cells:20000cells];
+}
+""")
+    result = run(plan=plan, driver=StubDriver())
+    assert result.ok, [d.to_dict() for d in result.diagnostics]
+    containers = result.state.artifacts["material_state"]["containers"]
+    cells = _container_by_label(containers, "Cells")
+    aliquot = _container_by_label(containers, "Aliquot")
+    relationship = next(r for r in cells["material_relationships"] if r["subtype"] == "cell_suspension")
+    assert relationship["material_state"] == state_after_sampling
+    assert aliquot["component_quantities"]["PBMC"]["value"] == pytest.approx(20000)
+    assert cells["component_quantities"]["PBMC"]["value"] == pytest.approx(980000)
+
+
+def test_liquid_addition_invalidates_only_existing_separation_pellet_entries():
+    from copy import deepcopy
+    from culsma.runtime.material.contents_state import invalidate_after_liquid_addition
+    from culsma.runtime.material.suspension import update_separation_dispersion
+
+    plan = _build_plan_from_source("""
+protocol T {
+  let cells = tube(label = "Cells", capacity = 1mL, load = [
+    content(kind = bio_cellular, type = cell_population, code = "PBMC"):100000cells,
+    content(kind = formulation, type = medium, code = "MEDIUM"):500uL
+  ]);
+  let parts = sep(sample = cells, program = centrifuge_program(drive = 300g, keep_source = "pellet"),
+    component_fates = {PBMC: {supernatant: 0%, pellet: 100%}, MEDIUM: {supernatant: 90%, pellet: 10%}});
+}
+""")
+    result = run(plan=plan, driver=StubDriver())
+    assert result.ok
+    state = result.state.artifacts["material_state"]
+    source_id = _container_id_by_label(state["containers"], "Cells")
+    source = state["containers"][source_id]
+    before = deepcopy(source)
+    entry = next(e for e in source["component_entries"] if e["content_ref"] == "PBMC")
+    del entry["separation_dispersion"]  # An existing saved separation output.
+    step = PlanStep(step_id="add", op="Mutation")
+    invalidate_after_liquid_addition(state, source_id, before=before, increases={}, step=step)
+    assert entry["relation"] == "pellet"
+    invalidate_after_liquid_addition(state, source_id, before=before, increases={"MEDIUM": {"volume_uL": 10}}, step=step)
+    entry = next(e for e in source["component_entries"] if e["content_ref"] == "PBMC")
+    assert (entry["relation"], entry["associated_with"], entry["label"]) == ("free", None, None)
+    assert entry["separation_dispersion"] == "unconfirmed"
+    assert update_separation_dispersion(state, source, mixed=True)
+    assert "separation_dispersion" not in entry
+    assert not update_separation_dispersion(state, source, mixed=True)
+    assert source["component_quantities"]["PBMC"]["value"] == 100000
+
+
+@pytest.mark.parametrize(("addition", "expected"), [
+    ("", None),
+    ("cells << [buffer:50uL];", "MAT_CONTENTS_STATE_NOT_INDEXED"),
+])
+def test_separated_indexed_pellet_count_aliquot(addition, expected):
+    plan = _build_plan_from_source("""
+protocol T {
+  let cells = tube(label = "Cells", capacity = 1mL, load = [
+    content(kind = bio_cellular, type = cell_population, code = "PBMC"):100000cells,
+    content(kind = formulation, type = medium, code = "MEDIUM"):500uL
+  ]);
+  let buffer = tube(label = "Buffer", capacity = 1mL, load = [
+    content(kind = formulation, type = ContentType.BUFFER, code = "BUF"):50uL
+  ]);
+  sep(sample = cells, program = centrifuge_program(drive = 300g));
+  """ + addition + """
+  let target = tube(label = "Aliquot", capacity = 1mL);
+  target << [cells.contents[1]:20000cells];
+}
+""")
+    result = run(plan=plan, driver=StubDriver())
+    assert result.ok == (expected is None)
+    if expected is not None:
+        assert expected in [d.code for d in result.diagnostics]
+    else:
+        target = _container_by_label(result.state.artifacts["material_state"]["containers"], "Aliquot")
+        assert target["component_quantities"]["PBMC"]["value"] == 20000
+    if addition:
+        state = result.state.artifacts["material_state"]
+        cells = _container_by_label(state["containers"], "Cells")
+        assert all(e.get("relation") != "pellet" for e in cells["component_entries"] if e.get("amount"))

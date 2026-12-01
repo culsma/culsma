@@ -116,7 +116,8 @@ def load_solution(step, state, container_id, content_id, amount):
                   "cross_axis_projection": False, "solution_solute": True},
         relation="free", partition_class="solute")
     refresh_container_aggregates(container)
-    invalidate_contents_state(state, container_id, reason="solution_load")
+    if volume > 0:
+        invalidate_contents_state(state, container_id, reason="solution_load", disturb_material=True)
     return MaterialUpdateResult(material_state=state, diagnostics=[],
         delta={"op": "LoadContent", "container": container_id, "content_id": content_id,
                "volume_uL": volume, "solute_mass_mg": mass,

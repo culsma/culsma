@@ -28,6 +28,7 @@ from culsma.runtime.material.partition import (
 from culsma.runtime.material.scientific_model_adapter import (
     MaterialEffectFailure,
     ResolvedComponentEffect,
+    ResolvedComponentOutput,
     ResolvedMaterialEffect,
     RuntimePartitionComponent,
     ScientificModelMaterialAdapter,
@@ -212,7 +213,7 @@ def project_resolved_material_effect(
 
 def resolved_output_component_entry(
     component: ResolvedComponentEffect,
-    output: Any,
+    output: ResolvedComponentOutput,
     *,
     content_ref: str,
     source_quantity: Any,
@@ -252,6 +253,17 @@ def resolved_output_component_entry(
             kind=AssociationTargetKind.CONTAINER,
             id=output_id,
         )
+    preservation = source_entry.get("preservation") or component.source_preservation
+    relationship_source = "scientific_model"
+    material_state_source = "scientific_model_provider"
+    dispersion = source_entry.get("separation_dispersion", "declared")
+    if component.source_relation == "free":
+        dispersion = "pellet"
+    if output.transition_source == "author":
+        preservation = None
+        relationship_source = "author_transition"
+        material_state_source = "author_transition"
+        dispersion = "declared"
     entry: dict[str, Any] = {
         "entry_id": component.source_entry_id,
         "content_ref": content_ref,
@@ -268,23 +280,13 @@ def resolved_output_component_entry(
             if association_target is not None
             else None
         ),
-        "preservation": (
-            None
-            if output.transition_source == "author"
-            else source_entry.get("preservation") or component.source_preservation
-        ),
+        "preservation": preservation,
         "label": output.next_label,
-        "relationship_source": (
-            "author_transition"
-            if output.transition_source == "author"
-            else "scientific_model"
-        ),
-        "material_state_source": (
-            "author_transition"
-            if output.transition_source == "author"
-            else "scientific_model_provider"
-        ),
+        "relationship_source": relationship_source,
+        "material_state_source": material_state_source,
     }
+    if next_relation == "pellet" and projected_quantity and projected_quantity.get("unit") == "cells":
+        entry["separation_dispersion"] = dispersion
     if source_class is not None:
         entry["partition_class"] = source_class
     if provenance is not None:

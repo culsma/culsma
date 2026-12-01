@@ -339,7 +339,8 @@ def apply_load_content(step: PlanStep, state: dict[str, Any]) -> MaterialUpdateR
         partition_class=content_registry_partition_class(state, content_id),
     )
     refresh_container_aggregates(container)
-    invalidate_contents_state(state, container_id, reason="content_load")
+    if canonical_value > 0:
+        invalidate_contents_state(state, container_id, reason="content_load", disturb_material=axis == "volume")
 
     return MaterialUpdateResult(
         material_state=state,

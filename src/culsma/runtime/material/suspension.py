@@ -14,10 +14,13 @@ from culsma.runtime.material.component_entries import (
     append_free_component_quantity,
     component_entry_has_quantity,
     container_component_entries,
+    project_component_entries,
+    transition_entry_for_move,
 )
 from culsma.runtime.material.ledger import check_capacity_guard, ensure_container, refresh_container_aggregates
 from culsma.runtime.material.refs import resolve_or_create_container_ref
 from culsma.runtime.material.result import MaterialUpdateResult
+from culsma.runtime.material.units import VOLUME_TO_UL
 
 
 DEFAULT_CELL_SUSPENSION_CONCENTRATION_CELLS_PER_UL = 1000.0
@@ -63,7 +66,7 @@ class CountAliquotResolution:
     resolved_transfer_volume_uL: float
     moved_bulk_volume_uL: float
     moved_bulk_mass_mg: float
-    concentration_cells_per_uL: float
+    concentration_cells_per_uL: float | None
     concentration_source: str
     policy_id: str
 
@@ -278,6 +281,11 @@ def refresh_cell_suspension_relationship_record(
         if any(carrier_id.startswith(IMPLICIT_CELL_CARRIER_PREFIX) for carrier_id in carrier_ids)
         else []
     )
+    transferability = "non_homogeneous"
+    if transferable:
+        transferability = "homogeneous_aliquot"
+    elif supports_proportional_count_aliquot(container):
+        transferability = "proportional_aliquot"
     relationship = {
         "kind": "dispersion",
         "subtype": "cell_suspension",
@@ -286,7 +294,7 @@ def refresh_cell_suspension_relationship_record(
         "carrier_volume_uL": carrier_volume_uL,
         "material_state": material_state,
         "material_state_source": state_source or "runtime_transition",
-        "transferability": "homogeneous_aliquot" if transferable else "non_homogeneous",
+        "transferability": transferability,
         "assumption_policy_ids": assumption_policy_ids,
         "concentration": {
             "value": concentration,
@@ -301,6 +309,27 @@ def refresh_cell_suspension_relationship_record(
     return relationship
 
 
+def supports_proportional_count_aliquot(container: dict[str, Any]) -> bool:
+    """Allow modeled cell portions whose live cells are free or pelleted."""
+    entries = [
+        entry for entry in container_component_entries(container)
+        if isinstance(entry.get("quantity"), dict)
+        and entry["quantity"].get("unit") == "cells"
+        and component_entry_has_quantity(entry)
+    ]
+    return bool(entries) and all(entry.get("relation") in {"free", "pellet"} for entry in entries)
+
+
+def recorded_liquid_volume_uL(container: dict[str, Any]) -> float:
+    """Sum recorded volume quantities, including retained liquid reagent stocks."""
+    return sum(
+        float(quantity["value"]) * VOLUME_TO_UL[quantity["unit"]]
+        for quantity in container.get("component_quantities", {}).values()
+        if isinstance(quantity, dict) and quantity.get("dimension") == "volume"
+        and quantity.get("unit") in VOLUME_TO_UL
+    )
+
+
 def resolve_count_aliquot(
     *,
     step: PlanStep,
@@ -310,7 +339,7 @@ def resolve_count_aliquot(
     requested_cells: float,
     relationship: dict[str, Any] | None,
 ) -> CountAliquotResolution | MaterialUpdateResult:
-    """Resolve a cell-count request into component ratio and carrier volume."""
+    """Resolve a cell-count request into component ratio and transferred liquid volume."""
 
     if requested_cells < 0 or not requested_cells.is_integer():
         return diagnostic_result(
@@ -362,20 +391,19 @@ def resolve_count_aliquot(
             "MAT_INSUFFICIENT_COUNT",
             f"Insufficient source cell count in '{source_id}'",
         )
-    if (
-        not isinstance(relationship, dict)
-        or relationship.get("transferability") != "homogeneous_aliquot"
-    ):
+    homogeneous = isinstance(relationship, dict) and relationship.get("transferability") == "homogeneous_aliquot"
+    if not homogeneous and not supports_proportional_count_aliquot(container):
         return diagnostic_result(
             step,
             state,
             "MAT_COUNT_TRANSFER_SOURCE_NOT_SUSPENSION",
-            f"Cell count in '{source_id}' is not a transferable homogeneous suspension",
+            f"Cell relationships in '{source_id}' do not support proportional count aliquoting",
         )
+    relationship = relationship or {}
     raw_carrier_ids = relationship.get("carrier_component_ids")
     carrier_ids = [item for item in raw_carrier_ids if isinstance(item, str)] if isinstance(raw_carrier_ids, list) else []
     carrier_volume_uL = _carrier_volume_from_ids(container, carrier_ids)
-    if carrier_volume_uL <= 0:
+    if homogeneous and carrier_volume_uL <= 0:
         return diagnostic_result(
             step,
             state,
@@ -383,7 +411,7 @@ def resolve_count_aliquot(
             f"Cell suspension in '{source_id}' has no transferable carrier volume",
         )
     ratio = 0.0 if available_cells == 0 else requested_cells / available_cells
-    concentration = available_cells / carrier_volume_uL
+    concentration = available_cells / carrier_volume_uL if homogeneous else None
     concentration_record = relationship.get("concentration")
     concentration_source = (
         concentration_record.get("source") if isinstance(concentration_record, dict) else "derived"
@@ -393,12 +421,16 @@ def resolve_count_aliquot(
         if isinstance(concentration_record, dict)
         else "explicit_carrier_volume"
     )
+    resolved_volume_uL = recorded_liquid_volume_uL(container) * ratio
+    if not homogeneous:
+        concentration_source = "modeled"
+        policy_id = "proportional_cell_count"
     return CountAliquotResolution(
         requested_cells=requested_cells,
         available_cells=available_cells,
         component_ratio=ratio,
         carrier_volume_uL=carrier_volume_uL,
-        resolved_transfer_volume_uL=carrier_volume_uL * ratio,
+        resolved_transfer_volume_uL=resolved_volume_uL,
         moved_bulk_volume_uL=float(container.get("volume_uL", 0.0)) * ratio,
         moved_bulk_mass_mg=float(container.get("mass_mg", 0.0)) * ratio,
         concentration_cells_per_uL=concentration,
@@ -524,20 +556,61 @@ def normalize_cell_material_state(value: Any) -> str | None:
     return _CELL_MATERIAL_STATE_ALIASES.get(token, token)
 
 
+def update_separation_dispersion(
+    state: dict[str, Any], container: dict[str, Any], *, mixed: bool,
+    affected_ids: set[str] | None = None,
+) -> bool:
+    """Expire the separation-derived cell association, retaining quantities and entry identity."""
+    entries = container_component_entries(container, state=state)
+    if mixed and not _carrier_component_ids(state, container):
+        return False
+    changed = False
+    for index, entry in enumerate(entries):
+        if affected_ids is not None and entry.get("entry_id") not in affected_ids:
+            continue
+        quantity = entry.get("quantity")
+        if not isinstance(quantity, dict) or quantity.get("unit") != "cells" or not component_entry_has_quantity(entry):
+            continue
+        dispersion = entry.get("separation_dispersion")
+        # Older separation outputs have the provider label but no dispersion field.
+        if (dispersion is None and entry.get("relationship_source") == "scientific_model"
+                and entry.get("label") == "pellet_output"):
+            dispersion = "pellet"
+        if entry.get("relation") == "pellet" and dispersion == "pellet":
+            entry = transition_entry_for_move(
+                entry, destination_id=None, next_relation="free", next_label=None,
+                next_association_target=None, provenance=None, scientific_decision=False,
+            )
+            entries[index] = entry
+        elif not (mixed and dispersion == "unconfirmed" and entry.get("relation") == "free"):
+            continue
+        if mixed:
+            entry.pop("separation_dispersion", None)
+        else:
+            entry["separation_dispersion"] = "unconfirmed"
+        entry["material_state_source"] = "mixing" if mixed else "separation_invalidated"
+        changed = True
+    if changed:
+        project_component_entries(container)
+        refresh_cell_suspension_relationship_record(state, container)
+    return changed
+
+
 def component_entry_cell_material_state(
     container: dict[str, Any],
     count_ids: list[str],
 ) -> str | None:
     """Return the aggregate cell state without overwriting distinct entries."""
 
-    states = {
-        _ENTRY_RELATION_CELL_MATERIAL_STATE.get(
-            str(entry.get("relation", "free")),
-            str(entry.get("relation", "free")),
-        )
-        for entry in container_component_entries(container)
-        if entry.get("content_ref") in count_ids and component_entry_has_quantity(entry)
-    }
+    states: set[str] = set()
+    for entry in container_component_entries(container):
+        if entry.get("content_ref") not in count_ids or not component_entry_has_quantity(entry):
+            continue
+        relation = str(entry.get("relation", "free"))
+        if relation == "free" and entry.get("separation_dispersion") == "unconfirmed":
+            states.add("unconfirmed")
+        else:
+            states.add(_ENTRY_RELATION_CELL_MATERIAL_STATE.get(relation, relation))
     if not states:
         return None
     if len(states) == 1:

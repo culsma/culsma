@@ -764,6 +764,9 @@ def _step_with_material_resolution(step: PlanStep, material_delta: dict[str, Any
             continue
         resolved_uL = float(resolution["resolved_transfer_volume_uL"])
         requested = deepcopy(source.get("right"))
+        if resolved_uL == 0 and requested.get("value", 0) > 0:
+            # A modeled cell portion with no liquid remains a cell-count request.
+            continue
         source["right"] = {
             "kind": "IRQuantity",
             "value": resolved_uL,

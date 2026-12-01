@@ -401,26 +401,24 @@ def quantities_compatible(left: Any, right: Any) -> bool:
 def entry_states_compatible(left: dict[str, Any], right: dict[str, Any]) -> bool:
     left_relation = normalize_entry_relation(left.get("relation"))
     right_relation = normalize_entry_relation(right.get("relation"))
-    if left_relation != right_relation:
-        return False
-    if left.get("label") != right.get("label"):
-        return False
     left_class = left.get("partition_class")
     right_class = right.get("partition_class")
-    if left_class is not None and right_class is not None and left_class != right_class:
+    same_state = (
+        left_relation == right_relation
+        and left.get("separation_dispersion") == right.get("separation_dispersion")
+        and left.get("label") == right.get("label")
+    )
+    compatible_class = left_class is None or right_class is None or left_class == right_class
+    if not (same_state and compatible_class):
         return False
+    left_preservation = left.get("preservation")
+    right_preservation = right.get("preservation")
     if left_relation == "free":
-        left_preservation = left.get("preservation")
-        right_preservation = right.get("preservation")
-        return not (
-            left_preservation is not None
-            and right_preservation is not None
-            and left_preservation != right_preservation
-        )
+        return left_preservation is None or right_preservation is None or left_preservation == right_preservation
     return (
         left.get("associated_with") == right.get("associated_with")
         and entry_association_target(left) == entry_association_target(right)
-        and left.get("preservation") == right.get("preservation")
+        and left_preservation == right_preservation
     )
 
 

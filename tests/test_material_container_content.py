@@ -463,7 +463,8 @@ def test_runtime_can_disable_implicit_carrier_without_rejecting_constructor():
     assert result.diagnostics == []
     container = result.material_state["containers"]["TubeA"]
     assert container["volume_uL"] == 0.0
-    assert container["material_relationships"][0]["transferability"] == "non_homogeneous"
+    assert container["material_relationships"][0]["transferability"] == "proportional_aliquot"
+    assert container["material_relationships"][0]["concentration"]["value"] is None
 
 
 def test_runtime_detects_container_overflow():
