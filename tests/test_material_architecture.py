@@ -140,7 +140,8 @@ def test_generic_sep_output_preserves_legacy_serialized_roles() -> None:
     }
 
 
-def test_material_compute_rejects_quantity_change_without_movement_contract():
+@pytest.mark.parametrize("refresh_restores_quantities", [False, True])
+def test_material_compute_rejects_quantity_change_without_movement_contract(monkeypatch, refresh_restores_quantities):
     class MissingMovementManager:
         def plan_material_state_change(self, *, step, state):
             return object()
@@ -157,6 +158,16 @@ def test_material_compute_rejects_quantity_change_without_movement_contract():
                     "moved_uL": 10.0,
                 },
             )
+
+    if refresh_restores_quantities:
+        def restore_quantities(state):
+            state["containers"]["A"]["volume_uL"] = 100.0
+            state["containers"]["B"]["volume_uL"] = 0.0
+
+        monkeypatch.setattr(
+            "culsma.runtime.material.compute.refresh_material_state_aggregates",
+            restore_quantities,
+        )
 
     result = MaterialCompute(state_manager=MissingMovementManager()).apply_step(
         _material_step("FutureTransfer"),

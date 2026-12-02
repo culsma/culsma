@@ -10,7 +10,17 @@ from culsma.driver.base import Driver
 from culsma.pipeline.plan_nodes import PlanProgram, PlanStep, ProtocolPlan
 from culsma.runtime.event_log import EventLog
 from culsma.runtime.material.compute import MaterialCompute
+from culsma.runtime.material.result import MaterialUpdateResult
 from culsma.runtime.state import RuntimeState
+
+
+MATERIAL_BOOTSTRAP_OPS = {
+    "AllocContainer",
+    "DefineContent",
+    "LoadContent",
+    "AnnotateContent",
+    "FinalizeContainerContents",
+}
 
 
 @dataclass
@@ -41,6 +51,43 @@ class RuntimeSession:
     material_accounting: Any = None
     finalizer: Any = None
     constraint_checker: Any = None
+
+    def preflight_material_step(self, step: PlanStep) -> MaterialUpdateResult | None:
+        """Compute a candidate material result without committing session state."""
+        material_state = self.state.artifacts.get("material_state")
+        if not isinstance(material_state, dict):
+            sample = step.args.get("sample")
+            plate_action = (
+                step.op == "agit" and isinstance(sample, dict)
+                and sample.get("kind") == "plate_ref"
+            )
+            if step.op not in MATERIAL_BOOTSTRAP_OPS and not plate_action:
+                return None
+            material_state = {"containers": {}}
+        return self.material_compute.apply_step(step=step, material_state=material_state)
+
+    def commit_material_result(
+        self, *, step: PlanStep, source_step: PlanStep,
+        material_result: MaterialUpdateResult,
+    ) -> None:
+        """Publish an accepted candidate, its accounting and binding events.
+
+        Driver-backed handlers call this only after successful execution;
+        internal material handlers call it after successful preflight.
+        """
+        if not material_result.ok:
+            raise ValueError("Cannot commit a failed material result")
+        self.state.artifacts["material_state"] = material_result.material_state
+        if self.material_accounting_recorder is not None and self.material_accounting is not None:
+            self.material_accounting_recorder.record(
+                step=step, result=material_result, accounting=self.material_accounting,
+            )
+        material_delta = material_result.delta or None
+        for binding_event in self.observation_recorder.extract_binding_overwrite_events(material_delta):
+            self.event_log.emit(
+                "BINDING_OVERWRITTEN", source_step.step_id,
+                payload=binding_event, span=source_step.span,
+            )
 
     def emit_diagnostic(self, diagnostic: Diagnostic) -> None:
         self.diagnostics.append(diagnostic)

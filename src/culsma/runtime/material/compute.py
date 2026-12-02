@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any
 
 from culsma.pipeline.plan_nodes import PlanStep
@@ -19,16 +18,20 @@ from culsma.runtime.material.conservation import (
 )
 from culsma.runtime.material.diagnostics import diagnostic_result
 from culsma.runtime.material.ledger import (
+    MaterialLedgerValidationFailure,
     normalize_material_state_detail_ledger,
     refresh_material_state_aggregates,
 )
 from culsma.runtime.material.refs import initialize_bindings
-from culsma.runtime.material.movements import derive_material_movements, material_quantities_changed
+from culsma.runtime.material.movements import (
+    capture_material_movement_baseline, derive_material_movements, material_quantities_changed,
+)
 from culsma.runtime.material.result import MaterialUpdateResult
 from culsma.runtime.material.scientific_model_adapter import (
     ScientificModelMaterialAdapter,
 )
 from culsma.runtime.material.state import MaterialStateManager
+from culsma.runtime.material.snapshot import copy_material_snapshot
 from culsma.runtime.material.solution import solution_state_error
 from culsma.runtime.material.separation_scope import bind_result, expire, scopes
 
@@ -56,10 +59,7 @@ class MaterialCompute:
 
     def apply_step(self, step: PlanStep, material_state: dict[str, Any]) -> MaterialUpdateResult:
         """Apply deterministic material update for one runtime step."""
-        state = deepcopy(material_state)
-        state.setdefault("containers", {})
-        expire(state, active={scope["scope_id"] for scope in scopes(step)})
-        detail_error = normalize_material_state_detail_ledger(state)
+        state, detail_error = prepare_material_working_state(step, material_state)
         if detail_error is not None:
             return diagnostic_result(
                 step=step,
@@ -67,9 +67,8 @@ class MaterialCompute:
                 code=detail_error.code,
                 message=detail_error.message,
             )
-        initialize_bindings(state)
         before_totals = state_totals(state)
-        movement_before_state = deepcopy(state)
+        movement_before_state = capture_material_movement_baseline(state)
 
         change_plan = self.state_manager.plan_material_state_change(step=step, state=state)
         if change_plan is not None:
@@ -83,14 +82,21 @@ class MaterialCompute:
             expire(result.material_state, ended=set((step.gate or {}).get("separation_scope_ends", [])))
             solution_error = solution_state_error(result.material_state)
             if solution_error is not None:
+                # The input is still unchanged. Recreate the normalized pre-step
+                # state only on rejection, rather than copying it on every step.
+                rejected_state, _ = prepare_material_working_state(step, material_state)
                 return diagnostic_result(
                     step=step,
-                    state=movement_before_state,
+                    state=rejected_state,
                     code="MAT_SOLUTION_MIXTURE_UNSUPPORTED",
                     message=solution_error,
                 )
 
-        operation_result_state = deepcopy(result.material_state)
+        # Compare before aggregate refresh can overwrite the operation's quantities.
+        quantities_changed = result.ok and material_quantities_changed(
+            before_state=movement_before_state,
+            after_state=result.material_state,
+        )
         refresh_material_state_aggregates(result.material_state)
 
         if result.ok and step.op in CONSERVATION_OPS:
@@ -117,10 +123,7 @@ class MaterialCompute:
             and result.delta.get("op") not in {"LoadContent", "FinalizeContainerContents"}
             and not movement_specs
             and not declared_quantity_retirements(result.delta)
-            and material_quantities_changed(
-                before_state=movement_before_state,
-                after_state=operation_result_state,
-            )
+            and quantities_changed
         ):
             return diagnostic_result(
                 step=step,
@@ -137,6 +140,19 @@ class MaterialCompute:
             delta=result.delta,
             movements=movement_specs,
         )
+
+
+def prepare_material_working_state(
+    step: PlanStep, material_state: dict[str, Any],
+) -> tuple[dict[str, Any], MaterialLedgerValidationFailure | None]:
+    """Isolate caller state and normalize it before calculating a change."""
+    state = copy_material_snapshot(material_state)
+    state.setdefault("containers", {})
+    expire(state, active={scope["scope_id"] for scope in scopes(step)})
+    error = normalize_material_state_detail_ledger(state)
+    if error is None:
+        initialize_bindings(state)
+    return state, error
 
 
 def apply_step(

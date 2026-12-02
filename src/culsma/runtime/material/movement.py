@@ -13,7 +13,7 @@ from culsma.runtime.material.component_entries import (
     normalize_component_entries,
     plan_component_entry_transfer,
     replace_component_entries,
-    split_component_entry,
+    scale_component_entry,
     validate_component_entry_set,
 )
 from culsma.runtime.material.ledger import refresh_container_aggregates
@@ -50,7 +50,7 @@ def moved_component_entries(
         state=state,
         container_id=source_id,
     ):
-        _remaining, moved = split_component_entry(entry, ratio)
+        moved = scale_component_entry(entry, ratio)
         if component_entry_has_quantity(moved):
             moved_entries.append(moved)
     return tuple(moved_entries)

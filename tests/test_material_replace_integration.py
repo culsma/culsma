@@ -91,7 +91,7 @@ def test_separation_aliquots_and_recombination_preserve_symbolic_share():
     recovered = material(result, 'Recombined')
     assert recovered['volume_uL'] == pytest.approx(310)
     assert list(protein(recovered)['quantity']['shares'].values()) == pytest.approx([1])
-    assert protein(recovered)['provenance']['source_entry_id'] == 'CELLS'
+    assert any(p.get('source_entry_id') == 'CELLS' for p in protein(recovered)['provenance_history'])
     assert not any(is_unknown(e.get('quantity')) for e in material(result, 'Aliquot')['component_entries'])
 
 
@@ -162,10 +162,9 @@ def test_missing_source_does_not_mutate_registry_or_material():
             state = result.material_state
 
 
-def test_unknown_requires_explicit_separation_fate():
+def test_unknown_uses_registered_separation_fate():
     result = run(plan=plan_source(source(tail='sep(sample = sample, program = centrifuge_program(drive = 12000g));')), driver=StubDriver())
-    assert not result.ok
-    assert 'MAT_QUANTITY_UNKNOWN' in [d.code for d in result.diagnostics]
+    assert result.ok, result.diagnostics
     assert material(result, 'Source')['volume_uL'] == 310
 
 
@@ -188,7 +187,7 @@ def test_in_place_separation_retains_dry_unknown_material_and_return_payload():
     payload = resolver.protocol_output_serialize(resolver.container_ref_payload(state, cid))
     assert payload['mass_mg'] is None
     assert payload['component_quantities']['PROTEIN']['status'] == 'unknown'
-    assert next(e for e in payload['component_entries'] if e['content_ref'] == 'PROTEIN')['provenance']['source_entry_id'] == 'CELLS'
+    assert any(p.get('source_entry_id') == 'CELLS' for p in protein(payload)['provenance_history'])
 
 
 def test_duplicate_product_rolls_back_entire_batch():
@@ -325,7 +324,9 @@ def test_known_mass_composite_expands_to_unknown_mass_products_for_pm119():
                 GFP_TARGET_PROTEIN: {bound: 100%, flowthrough: 0%},
                 LYSATE_BACKGROUND_PROTEINS: {bound: 0%, flowthrough: 100%},
                 IP_LYSIS_BUFFER: {bound: 0%, flowthrough: 100%}
-            }
+            },
+            transitions = [transition(subject = ip_reaction.materials.get("GFP_TARGET_PROTEIN"),
+                output = MagneticProgramOutput.BOUND, to = MaterialRelation.FREE)]
         );
     }'''
     result = run(plan=plan_source(text), driver=StubDriver())
@@ -349,7 +350,8 @@ def test_known_mass_composite_expands_to_unknown_mass_products_for_pm119():
     }
     assert all(entry['quantity']['status'] == 'unknown' for entry in products)
     assert all(
-        entry['provenance']['source_entry_id'] == 'CLARIFIED_LYSATE_TOTAL_PROTEIN'
+        any(p.get('source_entry_id') == 'CLARIFIED_LYSATE_TOTAL_PROTEIN'
+            for p in entry.get('provenance_history', [entry['provenance']]))
         for entry in products
     )
 

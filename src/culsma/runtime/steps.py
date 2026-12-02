@@ -21,16 +21,8 @@ from culsma.runtime.value_adapters import AdaptedValue
 from culsma.runtime.values import UNRESOLVED
 from culsma.runtime.separation_scope import expire_session_scopes
 from culsma.runtime.material.separation_scope import scopes
+from culsma.runtime.material.snapshot import copy_material_snapshot
 from culsma.pipeline.external_boundary import RuntimeParameterError
-
-
-_MATERIAL_BOOTSTRAP_OPS = {
-    "AllocContainer",
-    "DefineContent",
-    "LoadContent",
-    "AnnotateContent",
-    "FinalizeContainerContents",
-}
 
 
 @dataclass
@@ -356,7 +348,7 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
                 span=step.span, node_id=step.step_id))
             state.recorded = True
             return None
-        material_result = _preflight_material_step(runtime_step, session)
+        material_result = session.preflight_material_step(runtime_step)
         if material_result is not None and not material_result.ok:
             session.extend_diagnostics(material_result.diagnostics)
             session.record_failed(
@@ -411,7 +403,7 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
 
         return PreparedDriverStep(
             runtime_step, driver_step, material_result,
-            deepcopy(session.state.artifacts.get("material_state", {"containers": {}})),
+            copy_material_snapshot(session.state.artifacts.get("material_state", {"containers": {}})),
             capability,
         )
 
@@ -424,10 +416,9 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             material_delta = (material_result.delta or None) if material_result is not None else None
             if material_result is not None:
                 session.extend_diagnostics(material_result.diagnostics)
-                _commit_material_result(
+                session.commit_material_result(
                     step=runtime_step,
                     source_step=step,
-                    session=session,
                     material_result=material_result,
                 )
             observation_delta = session.observation_recorder.record(
@@ -481,7 +472,7 @@ class InternalMaterialStepHandler(BaseRuntimeStepHandler):
             state.recorded = True
             return session.fail_fast
         state.resolved_step = runtime_step
-        material_result = _preflight_material_step(runtime_step, session)
+        material_result = session.preflight_material_step(runtime_step)
         if material_result is None:
             material_result = session.material_compute.apply_step(
                 step=runtime_step,
@@ -502,10 +493,9 @@ class InternalMaterialStepHandler(BaseRuntimeStepHandler):
             )
             state.recorded = True
             return session.fail_fast
-        _commit_material_result(
+        session.commit_material_result(
             step=runtime_step,
             source_step=step,
-            session=session,
             material_result=material_result,
         )
         state.driver_code = "RUNTIME_MATERIAL_INTERNAL"
@@ -712,38 +702,6 @@ class RuntimeStepDispatcher:
         if step.op in {"FinalizeContainerContents", "replace"}:
             return self.internal_material_handler.handle(step, session)
         return self.driver_handler.handle(step, session)
-
-
-def _preflight_material_step(runtime_step: PlanStep, session: RuntimeSession):
-    material_state = session.state.artifacts.get("material_state")
-    if not isinstance(material_state, dict):
-        sample = runtime_step.args.get('sample')
-        plate_action = runtime_step.op == 'agit' and isinstance(sample, dict) and sample.get('kind') == 'plate_ref'
-        if runtime_step.op not in _MATERIAL_BOOTSTRAP_OPS and not plate_action:
-            return None
-        material_state = {"containers": {}}
-    return session.material_compute.apply_step(
-        step=runtime_step,
-        material_state=material_state,
-    )
-
-
-def _commit_material_result(*, step: PlanStep, source_step: PlanStep, session: RuntimeSession, material_result: Any) -> None:
-    session.state.artifacts["material_state"] = material_result.material_state
-    if session.material_accounting_recorder is not None and session.material_accounting is not None:
-        session.material_accounting_recorder.record(
-            step=step,
-            result=material_result,
-            accounting=session.material_accounting,
-        )
-    material_delta = material_result.delta or None
-    for binding_event in session.observation_recorder.extract_binding_overwrite_events(material_delta):
-        session.event_log.emit(
-            "BINDING_OVERWRITTEN",
-            source_step.step_id,
-            payload=binding_event,
-            span=source_step.span,
-        )
 
 
 def _step_with_material_resolution(step: PlanStep, material_delta: dict[str, Any] | None) -> PlanStep:

@@ -349,5 +349,8 @@
     "tests/test_filtration_membrane.py",
     "tests/test_material_transition_integration.py::test_wash_routes_bound_and_free_entries_of_the_same_antibody",
     "tests/test_case09_surface_release.py"
+  ],
+  "MAT-UNKNOWN-TRANSITION-01": [
+    "tests/test_unknown_material_transitions.py"
   ]
 }

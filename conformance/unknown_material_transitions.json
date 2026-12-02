@@ -1,0 +1,7 @@
+{
+  "requirement": "MAT-UNKNOWN-TRANSITION-01",
+  "contract": "Known and unknown quantities share separation, author/provider relationship decisions, movement and complete entry projection. Unknown mass preserves origin shares. Numeric mass requests require known mass.",
+  "tests": [
+    "tests/test_unknown_material_transitions.py"
+  ]
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from math import isfinite
 from types import MappingProxyType
 
 from culsma.common.content_contracts import ContentClassification, parse_content_classification
@@ -14,7 +15,7 @@ from ..contracts import ProviderProvenance, freeze_mapping
 
 MATERIAL_SEPARATION_FATE = "material.separation_fate"
 MATERIAL_STATE_TRANSITION = "material.state_transition"
-MATERIAL_CONTRACT_VERSION = "1.0"
+MATERIAL_CONTRACT_VERSION = "2.0"
 
 
 class MaterialRelation(StrEnum):
@@ -80,8 +81,40 @@ class OperationSnapshot:
 
 @dataclass(frozen=True)
 class QuantitySnapshot:
-    value: float
+    value: float | None
     unit: str
+    shares: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        shares = dict(self.shares)
+        if self.value is None:
+            if self.unit != "mg" or not shares:
+                raise ValueError("Unknown mass requires mg and nonempty origin shares")
+            for origin, share in shares.items():
+                if (
+                    not isinstance(origin, str) or not origin
+                    or isinstance(share, bool) or not isinstance(share, (int, float))
+                    or not isfinite(share) or share <= 0
+                ):
+                    raise ValueError("Unknown mass shares must be positive finite fractions")
+        elif shares:
+            raise ValueError("Known quantities cannot carry unknown origin shares")
+        object.__setattr__(self, "shares", MappingProxyType(shares))
+
+    def scaled(self, fraction: float) -> QuantitySnapshot:
+        """Project a quantity while preserving its known or symbolic basis."""
+        if (
+            isinstance(fraction, bool) or not isinstance(fraction, (int, float))
+            or not isfinite(fraction) or not 0 <= fraction <= 1
+        ):
+            raise ValueError("Quantity fraction must be finite and between zero and one")
+        if self.value is not None:
+            return QuantitySnapshot(self.value * fraction, self.unit)
+        if fraction == 0:
+            return QuantitySnapshot(0.0, self.unit)
+        return QuantitySnapshot(
+            None, self.unit, {key: share * fraction for key, share in self.shares.items()}
+        )
 
 
 @dataclass(frozen=True)

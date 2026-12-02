@@ -13,6 +13,31 @@ from culsma.runtime.material.units import VOLUME_TO_UL, MASS_TO_MG, COUNT_TO_CEL
 EPSILON = 1e-9
 
 
+def capture_material_movement_baseline(state: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the pre-change quantities consumed by movement accounting.
+
+    This is a read model, not a restorable material state. In particular it does
+    not copy component entries, provenance, bindings, metadata or indexed parts.
+    Its scalar fields are independent of subsequent changes to the working state.
+    """
+    containers = {}
+    for container_id, raw in _containers(state).items():
+        if not isinstance(raw, dict):
+            continue
+        quantities = raw.get("component_quantities")
+        containers[container_id] = {
+            "volume_uL": raw.get("volume_uL", 0.0),
+            "mass_mg": raw.get("mass_mg", 0.0),
+            "component_quantities": {
+                content_id: {key: quantity[key] for key in ("dimension", "unit", "value", "status")
+                             if key in quantity}
+                for content_id, quantity in (quantities.items() if isinstance(quantities, dict) else ())
+                if isinstance(quantity, dict)
+            },
+        }
+    return {"containers": containers}
+
+
 def native_component_quantities(raw: Any) -> dict[str, dict[str, float]]:
     """Project known native quantities for provenance without bulk proxy axes."""
     if not isinstance(raw, dict):

@@ -440,6 +440,13 @@ def merge_component_entry(
         if not quantities_compatible(existing.get("quantity"), incoming.get("quantity")):
             raise ComponentEntryMergeConflict(content_ref, "incompatible quantity dimensions or units")
     for existing in same_content:
+        if not component_entry_has_quantity(existing) and component_entry_has_quantity(incoming):
+            previous = deepcopy(existing)
+            existing.clear()
+            existing.update(deepcopy(incoming))
+            existing["entry_id"] = previous["entry_id"]
+            merge_entry_provenance(existing, previous)
+            return str(existing["entry_id"])
         if not entries_can_compress(existing, incoming):
             continue
         amount_factor = 1.0
@@ -490,7 +497,7 @@ def merge_entry_provenance(
     records: list[dict[str, Any]] = []
     for entry in (existing, incoming):
         history = entry.get("provenance_history")
-        candidates = history if isinstance(history, list) else [entry.get("provenance")]
+        candidates = [entry.get("provenance"), *(history if isinstance(history, list) else [])]
         for candidate in candidates:
             if isinstance(candidate, dict) and candidate not in records:
                 records.append(deepcopy(candidate))
@@ -657,30 +664,46 @@ def merge_transferred_entries(
     return tuple(committed)
 
 
+def scale_component_entry(entry: dict[str, Any], ratio: float) -> dict[str, Any]:
+    """Project one independent material portion without constructing a remainder."""
+    if not isfinite(ratio) or ratio < 0.0 or ratio > 1.0:
+        raise ValueError("Component portion ratio must be finite and between 0 and 1")
+    projected = deepcopy(entry)
+    quantity = entry.get("quantity")
+    if is_unknown(quantity):
+        projected["quantity"] = scale_unknown(quantity, ratio)
+        projected["amount"] = None if ratio > 0 else 0.0
+        return projected
+    amount = float(entry.get("amount", 0.0))
+    preserve_positive = isinstance(quantity, dict) and bool(quantity.get("solution_solute"))
+    projected["amount"] = clamp_entry_value(amount * ratio, preserve_positive=preserve_positive)
+    if isinstance(quantity, dict):
+        projected["quantity"]["value"] = clamp_entry_value(
+            float(quantity.get("value", amount)) * ratio,
+            preserve_positive=preserve_positive,
+        )
+    return projected
+
+
 def split_component_entry(entry: dict[str, Any], ratio: float) -> tuple[dict[str, Any], dict[str, Any]]:
+    moved = scale_component_entry(entry, ratio)
     remaining = deepcopy(entry)
-    moved = deepcopy(entry)
-    if is_unknown(entry.get("quantity")):
-        remaining["quantity"] = scale_unknown(entry["quantity"], 1.0 - ratio)
-        moved["quantity"] = scale_unknown(entry["quantity"], ratio)
+    quantity = entry.get("quantity")
+    if is_unknown(quantity):
+        remaining["quantity"] = scale_unknown(quantity, 1.0 - ratio)
         remaining["amount"] = None if ratio < 1 else 0.0
-        moved["amount"] = None if ratio > 0 else 0.0
         return remaining, moved
     amount = float(entry.get("amount", 0.0))
-    quantity = entry.get("quantity")
     preserve_positive = isinstance(quantity, dict) and bool(quantity.get("solution_solute"))
-    moved_amount = clamp_entry_value(amount * ratio, preserve_positive=preserve_positive)
-    remaining["amount"] = clamp_entry_value(amount - moved_amount, preserve_positive=preserve_positive)
-    moved["amount"] = moved_amount
+    # Subtract the actual projected amount, retaining the existing rounding rule.
+    remaining["amount"] = clamp_entry_value(
+        amount - moved["amount"], preserve_positive=preserve_positive,
+    )
     if isinstance(quantity, dict):
-        value = float(quantity.get("value", amount))
-        remaining_quantity = deepcopy(quantity)
-        moved_quantity = deepcopy(quantity)
-        moved_value = clamp_entry_value(value * ratio, preserve_positive=preserve_positive)
-        remaining_quantity["value"] = clamp_entry_value(value - moved_value, preserve_positive=preserve_positive)
-        moved_quantity["value"] = moved_value
-        remaining["quantity"] = remaining_quantity
-        moved["quantity"] = moved_quantity
+        remaining["quantity"]["value"] = clamp_entry_value(
+            float(quantity.get("value", amount)) - moved["quantity"]["value"],
+            preserve_positive=preserve_positive,
+        )
     return remaining, moved
 
 
@@ -854,6 +877,23 @@ def relocation_association_target_record(
     return {"kind": target.kind.value, "id": target.id}
 
 
+def entry_quantity_covers(entry: dict[str, Any], removed: dict[str, Any]) -> bool:
+    """Check availability using numeric amounts or conserved origin shares."""
+    quantity = entry.get("quantity")
+    requested = removed.get("quantity")
+    if not quantities_compatible(quantity, requested):
+        return False
+    if is_unknown(quantity) or is_unknown(requested):
+        return is_unknown(quantity) and is_unknown(requested) and all(
+            quantity["shares"].get(origin, 0.0) + ENTRY_EPSILON >= share
+            for origin, share in requested["shares"].items()
+        )
+    factor = 1.0
+    if isinstance(quantity, dict) and isinstance(requested, dict):
+        factor = quantity_conversion_factor(requested["unit"], quantity["unit"])
+    return float(entry.get("amount", 0.0)) + ENTRY_EPSILON >= float(removed.get("amount", 0.0)) * factor
+
+
 def subtract_component_entries(
     container: dict[str, Any],
     removed_entries: tuple[dict[str, Any], ...] | list[dict[str, Any]],
@@ -882,13 +922,11 @@ def subtract_component_entries(
                 None,
             )
         if match is None:
-            amount = float(removed.get("amount", 0.0))
             sufficient = [
                 entry
                 for entry in entries
                 if entry.get("content_ref") == removed.get("content_ref")
-                and quantities_compatible(entry.get("quantity"), removed.get("quantity"))
-                and float(entry.get("amount", 0.0)) + ENTRY_EPSILON >= amount
+                and entry_quantity_covers(entry, removed)
             ]
             if len(sufficient) == 1:
                 match = sufficient[0]
@@ -944,8 +982,8 @@ def retain_component_entry_ratio(container: dict[str, Any], ratio: float) -> Non
     if not isfinite(ratio) or ratio < 0.0 or ratio > 1.0:
         raise ValueError("Component retention ratio must be finite and between 0 and 1")
     retained: list[dict[str, Any]] = []
-    for entry in deepcopy(container_component_entries(container)):
-        _removed, kept = split_component_entry(entry, ratio)
+    for entry in container_component_entries(container):
+        kept = scale_component_entry(entry, ratio)
         if component_entry_has_quantity(kept):
             retained.append(kept)
     replace_component_entries(container, retained)

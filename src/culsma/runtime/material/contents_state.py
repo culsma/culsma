@@ -6,6 +6,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from culsma.runtime.material.snapshot import copy_material_snapshot
+
 from .unknown_quantity import container_has_unknown
 
 from culsma.common.diagnostics import Diagnostic
@@ -366,7 +368,7 @@ class MaterialIndexedPartsStateManager:
             issue = transition_parse.issues[0]
             return diagnostic_result(step, state, issue.code, issue.message)
 
-        working = deepcopy(state)
+        working = copy_material_snapshot(state)
 
         if bind_name is None:
             transition = self.record_sep_transition(
@@ -470,7 +472,7 @@ class MaterialIndexedPartsStateManager:
         if isinstance(request, MaterialEffectFailure):
             return diagnostic_result(step, state, request.code, request.message)
 
-        working = deepcopy(state)
+        working = copy_material_snapshot(state)
         detail_error = normalize_material_state_detail_ledger(working)
         if detail_error is not None:
             return diagnostic_result(step, state, detail_error.code, detail_error.message)
@@ -645,7 +647,7 @@ class MaterialIndexedPartsStateManager:
 
         from culsma.runtime.material.mutation import MutationSourceContext, MutationSourceDispatcher
 
-        working = deepcopy(state)
+        working = copy_material_snapshot(state)
         applied_sources: list[dict[str, Any]] = []
         diagnostics: list[Diagnostic] = []
         dispatcher = MutationSourceDispatcher()

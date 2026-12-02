@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from .unknown_quantity import is_unknown
-from .component_entries import split_component_entry
 
 from dataclasses import dataclass
 from typing import Any
@@ -15,8 +14,10 @@ from culsma.runtime.material.component_entries import (
     ComponentEntryRelationError,
     container_component_entries,
     merge_transferred_entries,
+    merge_entry_provenance,
     normalize_component_entries,
     replace_component_entries,
+    scale_component_entry,
     validate_component_entry_set,
 )
 from culsma.runtime.material.ledger import refresh_container_aggregates
@@ -221,20 +222,11 @@ def resolved_output_component_entry(
     source_entry: dict[str, Any],
     output_id: str | None = None,
 ) -> dict[str, Any]:
-    if is_unknown(source_quantity):
-        _, projected = split_component_entry(source_entry, output.fraction)
-        projected["relation"] = output.next_relation or component.source_relation
-        projected["associated_with"] = None
-        projected["association_target_kind"] = None
-        # Routing is author-declared; preserve the original replacement lineage.
-        return projected
-    projected_quantity = None
-    if isinstance(source_quantity, dict):
-        projected_quantity = dict(source_quantity)
-        projected_quantity["value"] = (
-            float(source_quantity.get("value", component.source_amount))
-            * output.fraction
-        )
+    projected = scale_component_entry(
+        {**source_entry, "amount": component.source_amount, "quantity": source_quantity},
+        output.fraction,
+    )
+    projected_quantity = projected.get("quantity")
     provenance = provider_provenance_record(output.transition_provenance)
     next_relation = (
         "free"
@@ -265,9 +257,10 @@ def resolved_output_component_entry(
         material_state_source = "author_transition"
         dispersion = "declared"
     entry: dict[str, Any] = {
+        **projected,
         "entry_id": component.source_entry_id,
         "content_ref": content_ref,
-        "amount": component.source_amount * output.fraction,
+        "amount": projected["amount"],
         "quantity": projected_quantity,
         "relation": next_relation,
         "associated_with": (
@@ -291,6 +284,7 @@ def resolved_output_component_entry(
         entry["partition_class"] = source_class
     if provenance is not None:
         entry["provenance"] = provenance
+        merge_entry_provenance(entry, source_entry)
     return entry
 
 

@@ -168,13 +168,6 @@ class ScientificModelMaterialAdapter:
             for output in operation_contract.outputs
         )
         state_transition_only = operation_contract.effect_kind != "separation_fate"
-        for component in components.values():
-            if is_unknown(component.quantity) and (
-                component.explicit_fate is None or state_transition_only
-                or component.physical_state.association != "free"
-            ):
-                return MaterialEffectFailure("MAT_QUANTITY_UNKNOWN",
-                    "Unknown-mass components require explicit separation fates and a free relationship in this prototype")
         provider_components = (
             ()
             if state_transition_only
@@ -188,7 +181,7 @@ class ScientificModelMaterialAdapter:
                 )
                 for component in components.values()
                 if component.explicit_fate is None
-                and component.amount is not None and component.amount > ENTRY_EPSILON
+                and (component.amount is None or component.amount > ENTRY_EPSILON)
             )
         )
         fractions_by_component = {
@@ -321,20 +314,6 @@ class ScientificModelMaterialAdapter:
                     "MAT_SCIENTIFIC_MODEL_REJECTED",
                     f"No separation fate was produced for component '{component.entry_id}'",
                 )
-            if is_unknown(component.quantity):
-                if any(key[0] == component.entry_id for key in author_transition_resolution.transitions_by_output):
-                    return MaterialEffectFailure("MAT_QUANTITY_UNKNOWN", "Relationship changes on unknown mass are not supported by this prototype")
-                resolved_component_effects.append(ResolvedComponentEffect(
-                    source_component_id=component.entry_id, source_amount=None,
-                    source_relation="free", source_accessibility="accessible", source_preservation="declared",
-                    source_content_ref=component.content_ref,
-                    outputs=tuple(ResolvedComponentOutput(
-                        output=output, fraction=fraction, next_relation="free", next_label=component.label,
-                        retire_quantity=False, replacement_quantity=None, decision_source="author_override",
-                        fate_provenance=None, transition_provenance=None, transition_source="author"
-                    ) for output, fraction in zip(bound_outputs, component_fractions, strict=True)),
-                ))
-                continue
             base_snapshot = self.build_component_snapshot(
                 state=state,
                 source=source,
@@ -345,7 +324,7 @@ class ScientificModelMaterialAdapter:
             resolved_component_outputs: list[ResolvedComponentOutput] = []
             for slot_index, fraction in enumerate(component_fractions):
                 output = bound_outputs[slot_index]
-                if fraction <= 0.0 or component.amount <= ENTRY_EPSILON:
+                if fraction <= 0.0 or (component.amount is not None and component.amount <= ENTRY_EPSILON):
                     resolved_component_outputs.append(
                         ResolvedComponentOutput(
                             output=output,
@@ -366,10 +345,7 @@ class ScientificModelMaterialAdapter:
                     content_ref=base_snapshot.content_ref,
                     canonical_kind=base_snapshot.canonical_kind,
                     canonical_type=base_snapshot.canonical_type,
-                    quantity=QuantitySnapshot(
-                        value=base_snapshot.quantity.value * fraction,
-                        unit=base_snapshot.quantity.unit,
-                    ),
+                    quantity=base_snapshot.quantity.scaled(fraction),
                     relationship=base_snapshot.relationship,
                 )
                 transition_effect_kind = (
@@ -549,16 +525,10 @@ class ScientificModelMaterialAdapter:
             entry_id = str(entry.get("entry_id", ""))
             content_ref = str(entry.get("content_ref", ""))
             quantity = entry.get("quantity")
-            if is_unknown(quantity):
-                if entry.get("relation", "free") != "free":
-                    return MaterialEffectFailure("MAT_QUANTITY_UNKNOWN", "Unknown-mass transfer requires a free relationship")
-                resolved.append(ResolvedComponentTransition(source_entry_id=entry_id,
-                    next_relation="free", next_label=entry.get("label"), provenance=None))
-                continue
             component = RuntimePartitionComponent(
                 component_id=entry_id,
                 content_ref=content_ref,
-                amount=float(entry.get("amount", 0.0)),
+                amount=entry.get("amount", 0.0),
                 explicit_fate=None,
                 physical_state=ContentPhysicalState(
                     association=str(entry.get("relation", "free")),
@@ -733,8 +703,9 @@ class ScientificModelMaterialAdapter:
             canonical_kind=str(content.get("content_kind", "")),
             canonical_type=str(content.get("content_type", "")),
             quantity=QuantitySnapshot(
-                value=float(quantity.get("value", component.amount)),
+                value=None if is_unknown(quantity) else float(quantity.get("value", component.amount)),
                 unit=str(quantity.get("unit", "component_amount")),
+                shares=quantity.get("shares", {}),
             ),
             relationship=RelationshipSnapshot(
                 relation=relation,

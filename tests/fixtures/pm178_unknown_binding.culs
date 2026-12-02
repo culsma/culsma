@@ -1,0 +1,30 @@
+// Synthetic minimal test; not an experimental TNF measurement.
+protocol CaptureTnf(tnf_mass) {
+  let sample = tube(label = "SyntheticSample", capacity = 1mL, load = [
+    content(kind = ContentKind.FORMULATION, type = ContentType.OTHER_FORMULATION,
+      code = "WORKING_SOLUTION"):100uL
+  ]);
+  sample.materials.replace({sample.materials[0]: [
+    content(kind = ContentKind.BIO_MOLECULE_OR_VIRUS, type = ContentType.PROTEIN,
+      code = "TNF"):tnf_mass,
+    content(kind = ContentKind.FORMULATION, type = ContentType.BUFFER,
+      code = "CARRIER"):100uL
+  ]});
+  let waste = tube(label = "Waste", capacity = 1mL);
+  sep(
+    sample = sample,
+    program = filtration_program(membrane = MembraneType.CONTAINER_SURFACE,
+      drive = FiltrationDrive.ASPIRATION),
+    component_fates = {
+      TNF: { filtrate: 0%, retentate: 100% },
+      CARRIER: { filtrate: 100%, retentate: 0% }
+    },
+    transitions = [transition(subject = sample.materials.get("TNF"),
+      output = FiltrationProgramOutput.RETENTATE,
+      to = MaterialRelation.CONTAINER_SURFACE)]
+  );
+  waste << [sample.contents[0]];
+  return sample;
+}
+let result = CaptureTnf(tnf_mass = unknown(dimension = mass));
+return result;
