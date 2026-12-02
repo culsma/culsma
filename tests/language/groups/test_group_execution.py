@@ -73,6 +73,30 @@ def test_series_and_alias_preserve_member_mapping():
     assert [m.args['sources'][0]['right']['value'] for m in PlanStepTree.children(group)] == [20,30]
 
 
+@pytest.mark.parametrize('start,end,declaration,target,source', [
+    (1, 2, '', 'i', 'i-1'),
+    (1, 2, 'let previous=i-1;', 'i', 'previous'),
+    (0, 1, '', 'i+1', 'i'),
+])
+def test_loop_index_arithmetic_selects_existing_members_in_order(start, end, declaration, target, source):
+    _, plan = compile_program(f'''
+let a=tube(label="A",load=[content(kind=ContentKind.FORMULATION,type=ContentType.BUFFER,code="BUFFER"):200uL]);
+let b=tube(label="B"); let c=tube(label="C"); let samples=group([a,b,c]);
+repeat i in schedule(start={start},end={end},step=1) {{
+    {declaration}
+    samples[{target}] << [samples[{source}]:100uL];
+}}
+''')
+    transfers = [step for protocol in plan.plans for step in protocol.steps if step.op == 'Mutation']
+    assert [(step.args['sources'][0]['left']['name'], step.args['target']['name'])
+            for step in transfers] == [('a', 'b'), ('b', 'c')]
+    result = run(plan, StubDriver())
+    assert result.ok, result.diagnostics
+    containers = result.state.artifacts['material_state']['containers']
+    assert {c['metadata']['label']: c['volume_uL'] for c in containers.values()} == {
+        'A': 100, 'B': 0, 'C': 100}
+
+
 @pytest.mark.parametrize('on_error', ['abort', 'continue'])
 def test_member_error_preserves_completed_prefix(on_error):
     _, plan = compile_program(PREFIX + 'assay[A1:A3] << [series(stock,[20uL,300uL,10uL])];')

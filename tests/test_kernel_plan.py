@@ -8,6 +8,11 @@ import pytest
 from culsma.frontend.resolver import resolve_program
 from culsma.pipeline.compile import compile_ast as _compile_ast
 from culsma.pipeline.plan import lower_ir_to_plan
+from culsma.pipeline.plan.serialization import PlanExpressionSerializer
+from culsma.pipeline.ir_nodes import (
+    IRArg, IRBinary, IRCall, IRGroup, IRIdentifier, IRIndex, IRMember, IRQuantity,
+    IRRecord, IRSourcePartitionRef,
+)
 from culsma.parser.parser import parse, parse_file, parse_files
 
 
@@ -1027,3 +1032,78 @@ protocol T {
         "FinalizeContainerContents",
     ]
     assert steps[-1].args["container"]["name"] == "tube_a"
+
+
+def test_plan_normalizes_group_and_runtime_owned_index_slots():
+    serializer = PlanExpressionSerializer()
+    index = IRBinary('-', IRIdentifier('i'), IRQuantity(1, None))
+    env = {'i': serializer.serialize_expr(IRQuantity(2, None)),
+           'samples': serializer.serialize_expr(IRGroup([IRIdentifier('a'), IRIdentifier('b')]))}
+    selected = serializer.serialize_expr(IRIndex(IRIdentifier('samples'), index), env)
+    assert (selected['kind'], selected['name']) == ('IRIdentifier', 'b')
+    for base in (IRIdentifier('fractions'), IRMember(IRIdentifier('sample'), 'contents'),
+                 IRMember(IRIdentifier('sample'), 'materials')):
+        result = serializer.serialize_index_access(IRIndex(base, index), env)
+        assert result['kind'] == 'IRIndex'
+        assert (result['index']['kind'], result['index']['value']) == ('IRQuantity', 1)
+    partition = IRSourcePartitionRef(IRIdentifier('sample'), IRCall('centrifuge_program'), index)
+    result = serializer.serialize_expr(partition, env)
+    assert (result['index']['kind'], result['index']['value']) == ('IRQuantity', 1)
+
+
+@pytest.mark.parametrize('name,member,kind', [
+    ('AgitationMode', 'VORTEX', 'ExternalEnum'),
+    ('ContentKind', 'FORMULATION', 'ContentEnum'),
+    ('FiltrationDrive', 'ASPIRATION', 'DomainEnum'),
+])
+def test_member_serialization_distinguishes_enum_namespaces_and_bound_records(name, member, kind):
+    serializer = PlanExpressionSerializer()
+    expression = IRMember(IRIdentifier(name), member)
+    result = serializer.serialize_member(expression, {})
+    assert result['kind'] == kind and result['member'] == member
+    assert serializer.serialize_expr(expression, {}) == result
+    # A local record with an enum-like name remains a record.
+    value = {'kind': 'IRQuantity', 'value': 2, 'unit': None}
+    assert serializer.serialize_member(expression, {name: {member: value}}) == value
+
+
+def test_member_serialization_preserves_unresolved_access_and_existing_output_enum_form():
+    serializer = PlanExpressionSerializer()
+    for name in ('runtime_data', 'CentrifugeProgramOutput'):
+        value = IRMember(IRIdentifier(name), 'PELLET')
+        result = serializer.serialize_member(value, {})
+        assert result['kind'] == 'IRMember'
+        assert result['base']['name'] == name
+        assert result['member'] == 'PELLET'
+
+
+def test_dataclass_serialization_preserves_source_spans_and_recurses_through_fields():
+    from culsma.common.source import Span
+    serializer = PlanExpressionSerializer()
+    span = Span(1, 2, 3, 4)
+    assert serializer.serialize_dataclass(span) == {'line': 1, 'col': 2, 'start': 3, 'end': 4}
+    argument = IRArg('sample', IRIdentifier('alias'), span)
+    result = serializer.serialize_dataclass(argument, {'alias': {'kind': 'IRIdentifier', 'name': 'actual'}})
+    assert result == {
+        'kind': 'IRArg', 'name': 'sample',
+        'value': {'kind': 'IRIdentifier', 'name': 'actual', 'bound': True},
+        'span': {'line': 1, 'col': 2, 'start': 3, 'end': 4},
+    }
+
+
+def test_expression_dispatch_preserves_call_aliases_enum_values_and_plain_structure():
+    from culsma.common.content_contracts import ContentKind
+    from culsma.domains.agitation import AgitationMode
+    serializer = PlanExpressionSerializer()
+    call = IRCall('field_program', [IRArg('field', IRQuantity(10, 'V'))])
+    result = serializer.serialize_expr(call, {})
+    assert result['args'][0]['name'] == 'voltage'
+    assert result['args'][0]['value']['value'] == 10
+    assert call.args[0].name == 'field'
+    value = {'items': [IRRecord({'n': IRQuantity(2, None)}), ContentKind.FORMULATION,
+                       AgitationMode.VORTEX, None, 'text', True]}
+    result = serializer.serialize_expr(value, {})['items']
+    assert result[0]['n']['value'] == 2
+    assert result[1] == {'kind': 'ContentEnum', 'enum': 'ContentKind', 'member': 'FORMULATION'}
+    assert result[2] == {'kind': 'ExternalEnum', 'enum': 'AgitationMode', 'member': 'VORTEX'}
+    assert result[3:] == [None, 'text', True]

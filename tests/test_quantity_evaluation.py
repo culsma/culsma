@@ -57,3 +57,40 @@ def test_shared_evaluator_terminates_record_projection_cycles():
     value = IRMember(IRIdentifier("settings"), "fraction")
     record = IRRecord({"fraction": IRBinary("-", IRQuantity(1, None), value)})
     assert evaluate_quantity(value, {"settings": record}) is None
+
+
+@pytest.mark.parametrize('expression,bindings,expected', [
+    (IRQuantity(2, None), {}, (2, None)),
+    (IRIdentifier('n'), {'n': IRQuantity(3, None)}, (3, None)),
+    (IRMember(IRIdentifier('options'), 'n'), {'options': IRRecord({'n': IRQuantity(4, None)})}, (4, None)),
+    (IRUnary('-', IRQuantity(2, None)), {}, (-2, None)),
+    (IRBinary('/', IRQuantity(1, 'mL'), IRQuantity(500, 'uL')), {}, (2, None)),
+    (IRBinary('-', IRIdentifier('n'), IRQuantity(1, None)), {'n': IRQuantity(3, None)}, (2, None)),
+])
+def test_serialized_and_ir_quantities_share_evaluation(expression, bindings, expected):
+    from culsma.pipeline.plan.serialization import PlanExpressionSerializer
+    serializer = PlanExpressionSerializer()
+    encoded = serializer.serialize_expr(expression)
+    encoded_bindings = {key: serializer.serialize_expr(value) for key, value in bindings.items()}
+    for expr, env in ((expression, bindings), (encoded, encoded_bindings)):
+        result = evaluate_quantity(expr, env)
+        assert (result.value, result.unit) == expected
+
+
+def test_serialized_quantities_preserve_failure_and_deferred_behavior():
+    from culsma.pipeline.plan.serialization import PlanExpressionSerializer
+    serializer = PlanExpressionSerializer()
+    for expression in (
+        IRBinary('/', IRQuantity(1, None), IRQuantity(0, None)),
+        IRQuantity(float('inf'), None),
+        IRQuantity(True, None),
+    ):
+        with pytest.raises(QuantityArithmeticError):
+            evaluate_quantity(serializer.serialize_expr(expression), {})
+    pending = serializer.serialize_expr(IRBinary('+', IRIdentifier('missing'), IRQuantity(1, None)))
+    with pytest.raises(DeferredQuantity):
+        evaluate_quantity(pending, {})
+    cycle = {'x': serializer.serialize_expr(IRBinary('+', IRIdentifier('x'), IRQuantity(1, None)))}
+    assert evaluate_quantity(serializer.serialize_expr(IRIdentifier('x')), cycle) is None
+    assert evaluate_quantity(True, {}) is None
+    assert evaluate_quantity(2, {}).value == 2

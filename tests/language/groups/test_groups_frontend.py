@@ -1,5 +1,7 @@
 """Source-level group indexing regressions, using the real frontend."""
 
+import pytest
+
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.analysis import build_compile_analysis
@@ -109,4 +111,22 @@ protocol T {
     ir = _compile_source(src)
     result = validate(ir)
     assert "SEM_INDEX_OUT_OF_RANGE" in _codes(result)
+
+
+@pytest.mark.parametrize('index,code', [
+    ('1-i', 'SEM_INDEX_NOT_NONNEGATIVE_INTEGER'),
+    ('i+1', 'SEM_INDEX_OUT_OF_RANGE'),
+    ('i/3', 'SEM_INDEX_NOT_NONNEGATIVE_INTEGER'),
+    ('i/0', 'SEM_INDEX_NOT_NONNEGATIVE_INTEGER'),
+    ('i+1uL', 'SEM_INDEX_NOT_NONNEGATIVE_INTEGER'),
+    ('missing-1', 'SEM_INDEX_NOT_STATIC_INTEGER'),
+])
+def test_loop_index_expression_is_checked_for_every_iteration(index, code):
+    ir = _compile_source(f'''
+let a=tube(); let b=tube(); let c=tube(); let samples=group([a,b,c]);
+repeat i in schedule(start=1,end=2,step=1) {{ let selected=samples[{index}]; }}
+''')
+    result = validate(ir)
+    assert not result.ok
+    assert code in _codes(result)
 

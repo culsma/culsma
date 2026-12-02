@@ -46,6 +46,20 @@ def evaluate_quantity(
 ) -> IRQuantity | None:
     """Return a known quantity, defer a numeric value, or reject a nonnumeric expression."""
     match value:
+        # Plan bindings contain serialized IR. Adapt one node at a time so both
+        # representations use the same arithmetic, reference and error handling.
+        case {"kind": "IRQuantity", "value": number}:
+            return evaluate_quantity(IRQuantity(number, value.get("unit")), expr_bindings, seen)
+        case {"kind": "IRIdentifier", "name": name}:
+            return evaluate_quantity(IRIdentifier(name), expr_bindings, seen)
+        case {"kind": "IRMember", "base": base, "member": member}:
+            return evaluate_quantity(IRMember(base, member), expr_bindings, seen)
+        case {"kind": "IRUnary", "op": op, "operand": operand}:
+            return evaluate_quantity(IRUnary(op, operand), expr_bindings, seen)
+        case {"kind": "IRBinary", "op": op, "left": left, "right": right}:
+            return evaluate_quantity(IRBinary(op, left, right), expr_bindings, seen)
+        case int() | float() if not isinstance(value, bool):
+            return evaluate_quantity(IRQuantity(value, None), expr_bindings, seen)
         case IRQuantity(value=number, unit=unit):
             quantity_parts(number if unit is None else (number, unit))
             return value

@@ -3,6 +3,9 @@ from __future__ import annotations
 import pytest
 
 from culsma.pipeline.plan.static_eval import PlanStaticEvaluator
+from culsma.pipeline.plan.serialization import PlanExpressionSerializer
+from culsma.pipeline.validate.resolution import ExprResolver
+from culsma.pipeline.ir_nodes import IRBinary, IRIdentifier, IRMember, IRQuantity, IRRecord, IRUnary
 
 
 def q(value: float, unit: str | None = None) -> dict:
@@ -173,3 +176,51 @@ def test_continuous_schedule_and_env_boundary_methods_are_public_static_eval_api
 
     thermal_payload = call("thermal_program", [arg("duration", q(6, "min"))])
     assert evaluator.env_time_boundary_from_payload({"thermal": thermal_payload}) == q(6, "min")
+
+
+@pytest.mark.parametrize('expression,expected,reason', [
+    (IRBinary('-', IRQuantity(2, None), IRQuantity(1, None)), 1, None),
+    (IRBinary('*', IRQuantity(2, None), IRQuantity(2, None)), 4, None),
+    (IRUnary('-', IRUnary('-', IRQuantity(1, None))), 1, None),
+    (IRBinary('/', IRQuantity(1, 'mL'), IRQuantity(500, 'uL')), 2, None),
+    (IRBinary('-', IRQuantity(0, None), IRQuantity(1, None)), None, 'not_nonnegative_integer'),
+    (IRBinary('/', IRQuantity(1, None), IRQuantity(2, None)), None, 'not_nonnegative_integer'),
+    (IRBinary('/', IRQuantity(1, None), IRQuantity(0, None)), None, 'not_nonnegative_integer'),
+    (IRQuantity(1, 'uL'), None, 'not_nonnegative_integer'),
+    (IRQuantity(float('nan'), None), None, 'not_nonnegative_integer'),
+    (IRQuantity(float('inf'), None), None, 'not_nonnegative_integer'),
+    (IRQuantity(True, None), None, 'not_nonnegative_integer'),
+    (IRIdentifier('missing'), None, 'not_static'),
+])
+def test_index_validation_and_plan_evaluation_agree(expression, expected, reason):
+    assert ExprResolver.resolve_static_index_value(
+        expression, literal_bindings={}, expr_bindings={},
+    ) == (expected, reason)
+    serializer = PlanExpressionSerializer()
+    encoded = serializer.serialize_expr(expression)
+    assert serializer.static_nonnegative_index(encoded) == expected
+    normalized = serializer.serialize_index(expression)
+    if expected is not None:
+        assert normalized['kind'] == 'IRQuantity'
+        assert normalized['value'] == expected
+        assert normalized['unit'] is None
+    else:
+        assert normalized is encoded or normalized == encoded
+
+
+
+def test_index_resolves_arithmetic_through_bindings_records_and_cycles():
+    expression = IRIdentifier('previous')
+    bindings = {'previous': IRBinary('-', IRMember(IRIdentifier('settings'), 'i'), IRQuantity(1, None)),
+                'settings': IRRecord({'i': IRIdentifier('i')})}
+    assert ExprResolver.resolve_static_index_value(
+        expression, literal_bindings={'i': 2}, expr_bindings=bindings,
+    ) == (1, None)
+    bindings['i'] = IRQuantity(3, None)
+    assert ExprResolver.resolve_static_index_value(
+        expression, literal_bindings={'i': 2}, expr_bindings=bindings,
+    ) == (2, None)
+    bindings['i'] = expression
+    assert ExprResolver.resolve_static_index_value(
+        expression, literal_bindings={}, expr_bindings=bindings,
+    ) == (None, 'not_static')

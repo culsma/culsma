@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from culsma.pipeline.expression_resolution import resolve_expression, ResolutionStatus
+from culsma.common.quantity_arithmetic import QuantityArithmeticError
+from culsma.pipeline.quantity_evaluation import DeferredQuantity, evaluate_quantity
 
 from typing import Any
 
@@ -27,25 +29,18 @@ class ExprResolver:
         literal_bindings: dict[str, Any],
         expr_bindings: dict[str, Any],
     ) -> tuple[int | None, str | None]:
-        number = ExprResolver.to_number(expr, literal_bindings)
-        if number is not None:
-            if number < 0 or not float(number).is_integer():
-                return None, "not_nonnegative_integer"
-            return int(number), None
-
-        resolved = ExprResolver.resolve_bound_expr(expr, expr_bindings)
-        if isinstance(resolved, IRQuantity):
-            if resolved.unit is not None:
-                return None, "not_nonnegative_integer"
-            if resolved.value < 0 or not float(resolved.value).is_integer():
-                return None, "not_nonnegative_integer"
-            return int(resolved.value), None
-        if isinstance(resolved, IRUnary) and resolved.op == "-":
-            inner_number = ExprResolver.to_number(resolved, literal_bindings)
-            if inner_number is None:
-                return None, "not_nonnegative_integer"
+        bindings = {**literal_bindings, **expr_bindings}
+        try:
+            quantity = evaluate_quantity(expr, bindings)
+        except DeferredQuantity:
+            return None, "not_static"
+        except QuantityArithmeticError:
             return None, "not_nonnegative_integer"
-        return None, "not_static"
+        if quantity is None:
+            return None, "not_static"
+        if quantity.unit is not None or quantity.value < 0 or not float(quantity.value).is_integer():
+            return None, "not_nonnegative_integer"
+        return int(quantity.value), None
 
     @staticmethod
     def to_string(expr: Any, literal_bindings: dict[str, Any]) -> str | None:
