@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.12rc1 — 2026-12-02
+
+Internal preview, published as `internal-1.0.12rc1` on GitHub.
+
+### Added
+
+- Filtration uses typed `MembraneType` options for container surfaces, filter
+  membranes and gel matrices, with validated drive combinations and material
+  routing rules. Authored separation fractions accept bound parameters and
+  arithmetic expressions such as `x` and `1-x`.
+- Unknown-mass material follows the shared separation, relationship-transition
+  and movement rules. Explicit surface binding and subsequent washes preserve
+  unknown mass, origin shares and provenance without inventing an absolute yield.
+
+### Fixed
+
+- Static indices evaluate addition, subtraction, multiplication and division,
+  including bounded loop indices and named intermediate values. Validation and
+  plan lowering agree on the result; negative, fractional, undefined and
+  out-of-range indices remain invalid.
+- Source partition selection rejects plates and groups before execution;
+  select an individual container or well for each partition operation.
+- Material replacement, separation and collection preserve actual input-lot
+  attribution and transferred composition. Replacement alone records no
+  consumption in stock reconciliation.
+- Invalidated separation contexts clear stale derived material state. Cell-count
+  aliquots can be selected from a separated pellet using the existing proportional
+  quantity model rather than being rejected solely because of the pellet relation.
+
+### Compatibility and Runtime
+
+- Material Scientific Model capabilities use contract `2.0`, carrying either
+  numeric quantities or unknown mass with conserved origin shares. Custom
+  providers must explicitly support this contract; numeric-only `1.0` providers
+  are not selected for `2.0` requests. Association targets remain required for
+  relationships that need them, including unknown-mass material.
+- Material preparation and commit share session-owned entry points. Quantity
+  baselines and single-portion projection reduce redundant copies while retaining
+  failed-step isolation and independent historical snapshots.
+
 ## 1.0.11 — 2026-11-22
 
 ### Added

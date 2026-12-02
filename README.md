@@ -54,6 +54,13 @@ shared magnetic separation, external driver lifecycle support, and a unified
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
+For internal preview testing, [1.0.12rc1](https://github.com/culsma/culsma/releases/tag/internal-1.0.12rc1)
+is available with wheel and source distributions on GitHub:
+
+```bash
+python -m pip install "culsma @ git+https://github.com/culsma/culsma.git@internal-1.0.12rc1"
+```
+
 The public language reference is maintained in the companion
 `culsma-reference` repository/worktree.
 
