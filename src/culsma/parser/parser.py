@@ -59,17 +59,31 @@ def parse_file(path: str | Path, *, source_role: str = "entry") -> Program:
     return program
 
 
+def resolve_source_include(path: str, source: Path, library_roots: tuple[Path, ...] = ()) -> Path:
+    """Resolve an include beside its source, then in configured library roots."""
+    target = Path(path).expanduser()
+    candidates = (
+        (target,) if target.is_absolute()
+        else (source.parent / target, *(Path(root).expanduser() / target for root in library_roots))
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    searched = ", ".join(str(candidate) for candidate in candidates)
+    raise FileNotFoundError(f"LOAD_SOURCE_NOT_FOUND: Included source file not found: '{path}'; searched: {searched}")
+
+
 def parse_files(
     paths: list[str | Path],
     *,
     entry_sources: list[str | Path] | tuple[str | Path, ...] | None = None,
+    library_roots: tuple[Path, ...] = (),
 ) -> Program:
     """Parse and merge one or more .culs files into one Program."""
     if not paths:
         raise ValueError("LOAD_NO_INPUT_SOURCES: No input source files were provided")
 
     merged_source_includes = []
-    merged_library_imports = []
     merged_statements = []
     merged_protocols = []
     loaded_files: set[Path] = set()
@@ -126,9 +140,7 @@ def parse_files(
             )
 
             for include_decl in program.source_includes:
-                include_path = Path(include_decl.path)
-                if not include_path.is_absolute():
-                    include_path = canonical_path.parent / include_path
+                include_path = resolve_source_include(include_decl.path, canonical_path, library_roots)
                 load_file(include_path, source_role="dependency")
 
             for protocol in program.protocols:
@@ -141,7 +153,6 @@ def parse_files(
                 protocol_first_decl.setdefault(protocol.name, canonical_path)
 
             merged_source_includes.extend(program.source_includes)
-            merged_library_imports.extend(program.library_imports)
             if effective_role == "entry":
                 merged_statements.extend(program.statements)
             merged_protocols.extend(program.protocols)
@@ -154,7 +165,6 @@ def parse_files(
 
     merged = Program(
         source_includes=merged_source_includes,
-        library_imports=merged_library_imports,
         statements=merged_statements,
         protocols=merged_protocols,
         source_role="entry",

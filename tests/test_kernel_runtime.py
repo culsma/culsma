@@ -2639,7 +2639,7 @@ treated[1] << [stock:5uL];
     assert mutations[1].args["target"] == mutations[2].args["target"]
 
 
-def test_runtime_imported_group_wrapper_preserves_returned_well_identity(tmp_path):
+def test_runtime_included_group_wrapper_preserves_returned_well_identity(tmp_path):
     library = tmp_path / "Library.culs"
     library.write_text("""
 protocol Dose(wells, stock) returns (result) {
@@ -2651,7 +2651,7 @@ protocol Dose(wells, stock) returns (result) {
 """)
     main = tmp_path / "main.culs"
     main.write_text("""
-import Library;
+include \"Library.culs\";
 protocol Wrapper(wells, stock) returns (result) {
   let result = Library.Dose(wells=wells, stock=stock);
   return result;

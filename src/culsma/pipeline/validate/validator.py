@@ -29,7 +29,7 @@ def validate(
     content_type_policy: str = "required",
 ) -> ValidationResult:
     """Validate IR against builtin operation signature rules."""
-    diagnostics: list[Diagnostic] = returns_header_diagnostics(ir)
+    diagnostics: list[Diagnostic] = [*analysis.source_diagnostics, *returns_header_diagnostics(ir)]
     operations = operation_specs
     scope_query = ScopeQueryService.from_model(analysis.scope)
 

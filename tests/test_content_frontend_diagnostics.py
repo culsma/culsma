@@ -78,7 +78,7 @@ def test_identical_coordinates_in_different_files_keep_both_diagnostics(tmp_path
     for name in ('A', 'B'):
         (tmp_path / f'{name}.culs').write_text(library_source.replace('protocol T', f'protocol {name}'))
     entry = tmp_path / 'main.culs'
-    entry.write_text('import A; import B; A.A(); B.B();')
+    entry.write_text('include \"A.culs\"; include \"B.culs\"; A.A(); B.B();')
     bundle = execute_pipeline([entry], library_roots=[tmp_path])
     assert bundle['output']['ok']
     warnings = bundle['validate']

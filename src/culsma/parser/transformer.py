@@ -33,8 +33,8 @@ class CulsmaTransformer(Transformer):
     def source_include_decl(self, meta, items):
         return self._dispatch("source_include_decl", meta, items)
 
-    def library_import_decl(self, meta, items):
-        return self._dispatch("library_import_decl", meta, items)
+    def legacy_import_decl(self, meta, items):
+        return self._dispatch("legacy_import_decl", meta, items)
 
     def protocol_decl(self, meta, items):
         return self._dispatch("protocol_decl", meta, items)

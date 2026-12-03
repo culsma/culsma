@@ -71,6 +71,9 @@ class IRCompiler:
             analysis=self.session.analysis_builder.build(
                 protocol_ids=analysis_ids,
                 scope=scope,
+                source_diagnostics=tuple(
+                    diagnostic for include in ast.source_includes for diagnostic in include.diagnostics
+                ),
             ),
         )
 

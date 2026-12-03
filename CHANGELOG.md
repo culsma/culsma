@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- File dependencies use `include "Module.culs";`. Includes search beside their
+  source file first, then configured `--library-root` directories in order. Absolute
+  paths resolve directly. Installed-library clients supply their directories
+  through the same search roots.
+
 ## 1.0.12rc1 — 2026-12-02
 
 Internal preview, published as `internal-1.0.12rc1` on GitHub.

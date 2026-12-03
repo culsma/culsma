@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import TypeGuard
 
 from culsma.common.source import Span
+from culsma.common.diagnostics import Diagnostic
 
 # ============================================================
 # Top-level
@@ -22,7 +23,6 @@ from culsma.common.source import Span
 class Program:
     """A Culsma source file (or merged workspace) with includes, script statements, and protocols."""
     source_includes: list[SourceIncludeDecl] = field(default_factory=list)
-    library_imports: list[LibraryImportDecl] = field(default_factory=list)
     statements: list[Statement] = field(default_factory=list)
     protocols: list[ProtocolDecl] = field(default_factory=list)
     module_name: str | None = None
@@ -37,13 +37,7 @@ class SourceIncludeDecl:
     """include "path/to/file.culs" (top-level only)"""
     path: str
     span: Span | None = None
-
-
-@dataclass
-class LibraryImportDecl:
-    """import Foo; (top-level library import only)"""
-    name: str
-    span: Span | None = None
+    diagnostics: tuple[Diagnostic, ...] = ()
 
 
 # ============================================================

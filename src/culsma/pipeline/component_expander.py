@@ -70,7 +70,6 @@ def expand_component_calls(
     ]
     return Program(
         source_includes=list(program.source_includes),
-        library_imports=list(program.library_imports),
         statements=_expand_statement_list(
             program.statements,
             lookup=lookup,

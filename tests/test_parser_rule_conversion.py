@@ -10,7 +10,6 @@ from culsma.parser.ast_nodes import (
     Identifier,
     IfStatement,
     LetStatement,
-    LibraryImportDecl,
     ListLiteral,
     MemberExpr,
     MethodCallExpr,
@@ -32,11 +31,10 @@ def _single_statement(source: str):
     return parse(f"protocol T {{ {source} }}").protocols[0].statements[0]
 
 
-def test_top_level_source_string_builds_program_imports_and_protocol():
+def test_top_level_source_string_builds_program_includes_and_protocol():
     program = parse(
         """
         include "common.culs";
-        import StdLib;
         protocol T(sample = 1) returns(out) {
             return out = sample;
         }
@@ -44,7 +42,6 @@ def test_top_level_source_string_builds_program_imports_and_protocol():
     )
 
     assert program.source_includes == [SourceIncludeDecl(path="common.culs", span=program.source_includes[0].span)]
-    assert program.library_imports == [LibraryImportDecl(name="StdLib", span=program.library_imports[0].span)]
     protocol = program.protocols[0]
     assert protocol.name == "T"
     assert protocol.params[0].name == "sample"
@@ -220,3 +217,15 @@ def test_markers_source_string_normalizes_to_call_expression_with_list_argument(
     assert stmt.value.name == "markers"
     assert stmt.value.args[0].name == "items"
     assert isinstance(stmt.value.args[0].value, ListLiteral)
+
+
+def test_legacy_import_handler_returns_canonical_include_with_diagnostic():
+    from culsma.common.source import Span
+    from culsma.parser.transformer_rules import LegacyImportDeclHandler, ParseRuleContext, ParseRuleState
+
+    span = Span(line=2, col=1, start=1, end=12)
+    result = LegacyImportDeclHandler().construct_ast(None, ["Bio"], ParseRuleContext(), ParseRuleState(span=span))
+    assert result.path == "Bio.culs"
+    assert result.span is span
+    assert result.diagnostics[0].span is span
+    assert result.diagnostics[0].severity == "warning"

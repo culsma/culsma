@@ -86,13 +86,13 @@ def execute(source=None, bundle=None):
 
 
 @pytest.mark.parametrize('amount,expected', [('5uL', 5), ('0.005mL', 5), ('10mL / 1000', 10)])
-@pytest.mark.parametrize('imported', [False, True])
-def test_configuration_fields_execute_through_nested_protocols(tmp_path: Path, amount, expected, imported):
-    config = CONFIG.replace('AMOUNT', amount).replace('CALL', 'Library.Workflow' if imported else 'Workflow')
-    if imported:
+@pytest.mark.parametrize('included', [False, True])
+def test_configuration_fields_execute_through_nested_protocols(tmp_path: Path, amount, expected, included):
+    config = CONFIG.replace('AMOUNT', amount).replace('CALL', 'Library.Workflow' if included else 'Workflow')
+    if included:
         (tmp_path / 'Library.culs').write_text(PROTOCOLS)
         main = tmp_path / 'main.culs'
-        main.write_text('import Library;\n' + config)
+        main.write_text('include \"Library.culs\";\n' + config)
         result = execute(bundle=resolve_files([main], library_roots=[tmp_path]))
     else:
         result = execute(PROTOCOLS + config)

@@ -379,7 +379,7 @@ def test_execute_batch_pipeline_keeps_single_input_output_shape(tmp_path):
     assert output["schema"] == "culsma_run_output_v1"
 
 
-def test_run_entry_file_script_imported_file_script_is_definitions_only(tmp_path):
+def test_run_entry_file_script_included_file_script_is_definitions_only(tmp_path):
     library = tmp_path / "Bio.culs"
     library.write_text(
         """
@@ -398,7 +398,7 @@ return lib_demo;
     source = tmp_path / "run.culs"
     source.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol LocalPrepare(sample) {
   return sample;
 }
@@ -426,7 +426,7 @@ return sample;
     assert "__script__" not in json.dumps(output)
 
 
-def test_run_qualified_import_return_preserves_nested_container_identity(tmp_path):
+def test_run_qualified_include_return_preserves_nested_container_identity(tmp_path):
     core = tmp_path / "Core.culs"
     core.write_text(
         """
@@ -439,7 +439,7 @@ protocol Fill(sample, source) {
     wrapper = tmp_path / "Wrapper.culs"
     wrapper.write_text(
         """
-import Core;
+include \"Core.culs\";
 protocol Prepare(sample, control, source) returns (samples) {
   Core.Fill(sample = sample, source = source);
   let samples = group([sample, control]);
@@ -460,8 +460,8 @@ protocol Add(sample, source) {
     source = tmp_path / "run.culs"
     source.write_text(
         """
-import Wrapper;
-import Flow;
+include \"Wrapper.culs\";
+include \"Flow.culs\";
 let stock = tube(label = "Stock", capacity = 100uL, load = [content(kind = "biosample", code = "S1", type = "dna_sample"):100uL]);
 let output = tube(label = "Output", capacity = 100uL);
 let control = tube(label = "Control", capacity = 100uL);
@@ -867,3 +867,43 @@ def test_cli_replay_reconstructs_state_from_explicit_run_artifact(tmp_path, monk
     assert payload["event_count"] > 0
     assert payload["step_count"] > 0
     assert "step_status" in replayed
+
+
+@pytest.mark.parametrize('library', [False, True])
+@pytest.mark.parametrize('legacy', [False, True])
+def test_cli_include_from_another_working_directory(tmp_path, monkeypatch, capsys, library, legacy):
+    project = tmp_path / 'project'
+    project.mkdir()
+    module_dir = tmp_path / 'installed' if library else project
+    module_dir.mkdir(exist_ok=True)
+    (module_dir / 'Volumes.culs').write_text('protocol Total() { return 50uL; } let unused = 99;')
+    entry = project / 'pcr.culs'
+    declaration = 'import Volumes;' if legacy else 'include "Volumes.culs";'
+    entry.write_text(declaration + ' let volume = Volumes.Total(); return volume;')
+    monkeypatch.chdir(tmp_path)
+    args = ['culsma', 'run', str(entry), '--json']
+    if library:
+        args.extend(['--library-root', str(module_dir)])
+    monkeypatch.setattr(sys, 'argv', args)
+    main()
+    captured = capsys.readouterr()
+    output = json.loads(captured.out)
+    assert ('is deprecated; use' in captured.err) is legacy
+    assert output['ok']
+    assert output['returns']['entry']['value'] == {'kind': 'IRQuantity', 'value': 50.0, 'unit': 'uL'}
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_print_deprecation_warnings_uses_structured_validation_results(capsys, batch):
+    from culsma.cli import print_deprecation_warnings
+
+    single = {"validate": [
+        {"code": "LOAD_IMPORT_DEPRECATED", "severity": "warning", "message": "Use include."},
+        {"code": "SEM_RETURNS_HEADER_DEPRECATED", "severity": "warning", "message": "Use tail return."},
+        {"code": "SEM_OTHER_WARNING", "severity": "warning", "message": "Not a deprecation."},
+    ]}
+    bundle = {"batch": True, "runs": [{"bundle": single}]} if batch else single
+    print_deprecation_warnings(bundle)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "warning: Use include.\nwarning: Use tail return.\n"

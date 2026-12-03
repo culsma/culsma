@@ -7,6 +7,7 @@ from culsma.pipeline.expression_resolution import resolve_expression, Resolution
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping
+from culsma.common.diagnostics import Diagnostic
 
 from culsma.pipeline.scope import ScopeAnalyzer, ScopeModel
 from culsma.pipeline.ir_nodes import (
@@ -48,6 +49,7 @@ class ProtocolAnalysis:
 class CompileAnalysis:
     protocols: Mapping[str, ProtocolAnalysis] = field(default_factory=lambda: MappingProxyType({}))
     scope: ScopeModel = field(default_factory=ScopeModel)
+    source_diagnostics: tuple[Diagnostic, ...] = ()
 
 
 @dataclass
@@ -73,7 +75,10 @@ class CompileAnalysisBuilder:
             if collect_runtime_exports:
                 self._record_runtime_binding_effect(protocol_id, stmt, expr_bindings=expr_bindings, env=env)
 
-    def build(self, *, protocol_ids: list[str], scope: ScopeModel | None = None) -> CompileAnalysis:
+    def build(
+        self, *, protocol_ids: list[str], scope: ScopeModel | None = None,
+        source_diagnostics: tuple[Diagnostic, ...] = (),
+    ) -> CompileAnalysis:
         protocol_analysis: dict[str, ProtocolAnalysis] = {}
         for protocol_id in protocol_ids:
             protocol_analysis[protocol_id] = ProtocolAnalysis(
@@ -83,6 +88,7 @@ class CompileAnalysisBuilder:
         return CompileAnalysis(
             protocols=MappingProxyType(protocol_analysis),
             scope=scope if scope is not None else ScopeModel(),
+            source_diagnostics=source_diagnostics,
         )
 
     def _record_runtime_binding_effect(

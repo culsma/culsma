@@ -596,11 +596,11 @@ def _argv_for_parser(argv: list[str]) -> list[str]:
     return argv
 
 
-def print_returns_header_warnings(bundle: dict[str, Any]) -> None:
+def print_deprecation_warnings(bundle: dict[str, Any]) -> None:
     runs = bundle["runs"] if bundle.get("batch") else [{"bundle": bundle}]
     for item in runs:
         for diagnostic in item["bundle"].get("validate", []):
-            if diagnostic.get("code") == "SEM_RETURNS_HEADER_DEPRECATED":
+            if diagnostic.get("severity") == "warning" and diagnostic.get("code", "").endswith("_DEPRECATED"):
                 print(f"warning: {diagnostic['message']}", file=sys.stderr)
 
 
@@ -666,7 +666,7 @@ def main() -> None:
         "--library-root",
         action="append",
         default=[],
-        help="Optional directory containing importable library .culs modules (repeatable).",
+        help="Additional directory searched for include files after the including file directory (repeatable).",
     )
 
     run_cmd.add_argument("--driver", help="Installed whole-program execution profile for an external driver")
@@ -713,7 +713,7 @@ def main() -> None:
                     ),
                     library_roots=[Path(p) for p in args.library_root],
                 )
-        print_returns_header_warnings(bundle)
+        print_deprecation_warnings(bundle)
         if args.results:
             _write_json(Path(args.results), bundle["results"])
             if not bundle["output"]["ok"]:

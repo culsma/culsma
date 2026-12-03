@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from culsma.common.source import Span
+from culsma.common.diagnostics import Diagnostic
 from culsma.parser.ast_nodes import (
     Arg,
     AssignStatement,
@@ -20,7 +21,6 @@ from culsma.parser.ast_nodes import (
     IfStatement,
     IncludeStatement,
     IndexExpr,
-    LibraryImportDecl,
     LetStatement,
     ListLiteral,
     MemberExpr,
@@ -209,15 +209,11 @@ class StartHandler(TopLevelRuleHandler):
     def construct_ast(self, meta: Any, items: list[Any], ctx: ParseRuleContext, state: ParseRuleState) -> Program:
         del meta, ctx
         source_includes: list[SourceIncludeDecl] = []
-        library_imports: list[LibraryImportDecl] = []
         statements: list[Any] = []
         protocols: list[ProtocolDecl] = []
         for item in items:
             if isinstance(item, SourceIncludeDecl):
                 source_includes.append(item)
-                continue
-            if isinstance(item, LibraryImportDecl):
-                library_imports.append(item)
                 continue
             if isinstance(item, ProtocolDecl):
                 protocols.append(item)
@@ -228,7 +224,6 @@ class StartHandler(TopLevelRuleHandler):
             raise TypeError(f"Unexpected top-level node type: {type(item).__name__}")
         return Program(
             source_includes=source_includes,
-            library_imports=library_imports,
             statements=statements,
             protocols=protocols,
             span=state.span,
@@ -243,12 +238,22 @@ class SourceIncludeDeclHandler(TopLevelRuleHandler):
         return SourceIncludeDecl(path=ctx.decode_string_token(items[0]), span=state.span)
 
 
-class LibraryImportDeclHandler(TopLevelRuleHandler):
+class LegacyImportDeclHandler(TopLevelRuleHandler):
     def construct_ast(
         self, meta: Any, items: list[Any], ctx: ParseRuleContext, state: ParseRuleState
-    ) -> LibraryImportDecl:
+    ) -> SourceIncludeDecl:
         del meta, ctx
-        return LibraryImportDecl(name=str(items[0]), span=state.span)
+        path = f"{items[0]}.culs"
+        return SourceIncludeDecl(
+            path=path,
+            span=state.span,
+            diagnostics=(Diagnostic(
+                code="LOAD_IMPORT_DEPRECATED",
+                message=f"'import {items[0]};' is deprecated; use 'include \"{path}\";' instead.",
+                span=state.span,
+                severity="warning",
+            ),),
+        )
 
 
 class ProtocolDeclHandler(TopLevelRuleHandler):
@@ -766,7 +771,7 @@ def create_parse_rule_dispatcher() -> ParseRuleDispatcher:
         {
             "start": StartHandler(),
             "source_include_decl": SourceIncludeDeclHandler(),
-            "library_import_decl": LibraryImportDeclHandler(),
+            "legacy_import_decl": LegacyImportDeclHandler(),
             "protocol_decl": ProtocolDeclHandler(),
             "param_decl_list": list_handler,
             "param_decl": ParamDeclHandler(),

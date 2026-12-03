@@ -30,7 +30,6 @@ from culsma.parser.ast_nodes import (
     Identifier,
     IndexExpr,
     IfStatement,
-    LibraryImportDecl,
     LetStatement,
     ListLiteral,
     MemberExpr,
@@ -723,29 +722,64 @@ class TestSourceIncludeDecl:
             parse('protocol T {} include "shared.culs";')
 
 
-class TestLibraryImportDecl:
+@pytest.mark.parametrize("source", [
+    'import "Bio"; protocol T {}',
+    "protocol T {} import Bio;",
+])
+def test_invalid_legacy_import_is_rejected(source):
+    with pytest.raises(UnexpectedInput):
+        parse(source)
 
-    def test_library_import_decl(self):
-        ast = parse("import Bio; protocol T {}")
-        assert len(ast.library_imports) == 1
-        import_decl = ast.library_imports[0]
-        assert isinstance(import_decl, LibraryImportDecl)
-        assert import_decl.name == "Bio"
-        assert len(ast.protocols) == 1
-        assert ast.protocols[0].name == "T"
 
-    def test_library_import_must_be_identifier(self):
-        with pytest.raises(UnexpectedInput):
-            parse('import "Bio"; protocol T {}')
-
-    def test_library_import_must_be_before_protocol_decls(self):
-        with pytest.raises(UnexpectedInput):
-            parse("protocol T {} import Bio;")
+def test_legacy_import_normalizes_to_source_include():
+    program = parse("import Bio; protocol T {}")
+    include = program.source_includes[0]
+    assert isinstance(include, SourceIncludeDecl)
+    assert include.path == "Bio.culs"
+    assert not hasattr(program, "library_imports")
+    assert len(include.diagnostics) == 1
+    warning = include.diagnostics[0]
+    assert warning.code == "LOAD_IMPORT_DEPRECATED"
+    assert warning.severity == "warning"
+    assert warning.span is include.span
+    assert 'include "Bio.culs";' in warning.message
+    assert parse('include "Bio.culs";').source_includes[0].diagnostics == ()
 
 
 # ============================================================
 # 9. parse_files workspace include loading
 # ============================================================
+
+@pytest.mark.parametrize("mode", ["local", "library", "absolute", "nested", "missing", "absolute_missing"])
+def test_resolve_source_include_search_order(tmp_path, mode):
+    from culsma.parser.parser import resolve_source_include
+
+    source = tmp_path / "app" / "main.culs"
+    source.parent.mkdir()
+    roots = (tmp_path / "lib_a", tmp_path / "lib_b")
+    for root in roots:
+        root.mkdir()
+        (root / "Helper.culs").write_text("protocol Helper {}")
+    local = source.parent / "Helper.culs"
+    if mode == "local":
+        local.write_text("protocol Local {}")
+    target = "Helper.culs"
+    expected = local if mode == "local" else roots[0] / target
+    if mode == "absolute":
+        target = str(roots[1] / target)
+        expected = Path(target)
+    elif mode == "nested":
+        target = "sub/Helper.culs"
+        (roots[0] / "sub").mkdir()
+        expected = roots[0] / target
+        expected.write_text("protocol Nested {}")
+    elif mode in {"missing", "absolute_missing"}:
+        target = "Missing.culs" if mode == "missing" else str(local)
+        with pytest.raises(FileNotFoundError, match="LOAD_SOURCE_NOT_FOUND"):
+            resolve_source_include(target, source, roots)
+        return
+    assert resolve_source_include(target, source, roots) == expected.resolve()
+
 
 class TestParseFilesWorkspaceInclude:
 

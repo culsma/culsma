@@ -38,8 +38,10 @@ protocol T {
     )
 
 
-def test_resolve_files_loads_imported_library_protocols_from_library_root(tmp_path: Path):
-    library = tmp_path / "Bio.culs"
+def test_resolve_files_loads_included_library_protocols_from_library_root(tmp_path: Path):
+    library_root = tmp_path / "installed"
+    library_root.mkdir()
+    library = library_root / "Bio.culs"
     library.write_text(
         """
 protocol Helper(sample) {
@@ -52,7 +54,7 @@ protocol Helper(sample) {
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol T(sample) {
   Bio.Helper(sample = sample);
 }
@@ -60,11 +62,11 @@ protocol T(sample) {
         encoding="utf-8",
     )
 
-    bundle = resolve_files([main], library_roots=[tmp_path])
+    bundle = resolve_files([main], library_roots=[library_root])
     assert any(protocol.name == "Helper" and protocol.module == "Bio" for protocol in bundle.parsed_program.protocols)
 
 
-def test_resolve_files_expands_qualified_import_call_with_return_value(tmp_path: Path):
+def test_resolve_files_expands_qualified_include_call_with_return_value(tmp_path: Path):
     library = tmp_path / "Bio.culs"
     library.write_text(
         "protocol Helper(sample) returns (prepared) { return prepared = sample; }",
@@ -73,7 +75,7 @@ def test_resolve_files_expands_qualified_import_call_with_return_value(tmp_path:
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol T(sample) returns (prepared) {
   let prepared = Bio.Helper(sample = sample);
   return prepared = prepared;
@@ -99,7 +101,7 @@ protocol T(sample) returns (prepared) {
     assert isinstance(protocol.statements[-1], ReturnStatement)
 
 
-def test_resolve_files_expands_qualified_import_call_in_return_expression(tmp_path: Path):
+def test_resolve_files_expands_qualified_include_call_in_return_expression(tmp_path: Path):
     library = tmp_path / "Bio.culs"
     library.write_text(
         "protocol Helper(sample) returns (prepared) { return prepared = sample; }",
@@ -108,7 +110,7 @@ def test_resolve_files_expands_qualified_import_call_in_return_expression(tmp_pa
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol T(sample) returns (prepared) {
   return Bio.Helper(sample = sample);
 }
@@ -133,7 +135,7 @@ protocol T(sample) returns (prepared) {
     assert protocol.statements[-1].value.name in let_names
 
 
-def test_resolve_files_expands_qualified_import_call_in_named_return_binding(tmp_path: Path):
+def test_resolve_files_expands_qualified_include_call_in_named_return_binding(tmp_path: Path):
     library = tmp_path / "Bio.culs"
     library.write_text(
         "protocol Helper(sample) returns (prepared) { return prepared = sample; }",
@@ -142,7 +144,7 @@ def test_resolve_files_expands_qualified_import_call_in_named_return_binding(tmp
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol T(sample) returns (prepared) {
   return prepared = Bio.Helper(sample = sample);
 }
@@ -168,7 +170,7 @@ protocol T(sample) returns (prepared) {
     }
 
 
-def test_resolve_files_binds_qualified_import_positional_args_by_parameter_order(tmp_path: Path):
+def test_resolve_files_binds_qualified_include_positional_args_by_parameter_order(tmp_path: Path):
     library = tmp_path / "Bio.culs"
     library.write_text(
         "protocol Helper(sample) { return sample; }",
@@ -176,7 +178,7 @@ def test_resolve_files_binds_qualified_import_positional_args_by_parameter_order
     )
     main = tmp_path / "main.culs"
     main.write_text(
-        "import Bio; protocol T(sample) { let prepared = Bio.Helper(sample); }",
+        "include \"Bio.culs\"; protocol T(sample) { let prepared = Bio.Helper(sample); }",
         encoding="utf-8",
     )
 
@@ -198,17 +200,17 @@ def test_resolve_program_rejects_unknown_qualified_protocol_expression():
         resolve_program(program, include_bundled_stdlib=False)
 
 
-def test_resolve_files_reports_missing_library_import_root(tmp_path: Path):
+def test_resolve_files_reports_missing_library_include_root(tmp_path: Path):
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol T {}
 """,
         encoding="utf-8",
     )
 
-    with pytest.raises(FileNotFoundError, match="LIB_IMPORT_NOT_FOUND"):
+    with pytest.raises(FileNotFoundError, match="LOAD_SOURCE_NOT_FOUND"):
         resolve_files([main])
 
 
@@ -249,7 +251,7 @@ def test_resolve_files_uses_first_matching_library_root(tmp_path: Path):
     (root_b / "Bio.culs").write_text("protocol Second(sample) { return sample; }", encoding="utf-8")
 
     main = tmp_path / "main.culs"
-    main.write_text("import Bio; protocol T(sample) { return sample; }", encoding="utf-8")
+    main.write_text("include \"Bio.culs\"; protocol T(sample) { return sample; }", encoding="utf-8")
 
     bundle = resolve_files([main], library_roots=[root_a, root_b])
     names = [protocol.name for protocol in bundle.parsed_program.protocols]
@@ -257,10 +259,10 @@ def test_resolve_files_uses_first_matching_library_root(tmp_path: Path):
     assert "Second" not in names
 
 
-def test_resolve_files_recursively_loads_nested_library_imports(tmp_path: Path):
+def test_resolve_files_recursively_loads_nested_library_includes(tmp_path: Path):
     (tmp_path / "Bio.culs").write_text(
         """
-import Helpers;
+include \"Helpers.culs\";
 protocol BioMain(sample) {
   return sample;
 }
@@ -276,17 +278,17 @@ protocol Helper(sample) {
         encoding="utf-8",
     )
     main = tmp_path / "main.culs"
-    main.write_text("import Bio; protocol T(sample) { return sample; }", encoding="utf-8")
+    main.write_text("include \"Bio.culs\"; protocol T(sample) { return sample; }", encoding="utf-8")
 
     bundle = resolve_files([main], library_roots=[tmp_path])
     protocol_names = {protocol.name for protocol in bundle.parsed_program.protocols}
     assert {"BioMain", "Helper", "T"} <= protocol_names
 
 
-def test_resolve_files_rejects_library_import_cycle(tmp_path: Path):
+def test_resolve_files_rejects_library_include_cycle(tmp_path: Path):
     (tmp_path / "Bio.culs").write_text(
         """
-import Helpers;
+include \"Helpers.culs\";
 protocol BioMain(sample) {
   return sample;
 }
@@ -295,7 +297,7 @@ protocol BioMain(sample) {
     )
     (tmp_path / "Helpers.culs").write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol Helper(sample) {
   return sample;
 }
@@ -303,13 +305,13 @@ protocol Helper(sample) {
         encoding="utf-8",
     )
     main = tmp_path / "main.culs"
-    main.write_text("import Bio; protocol T(sample) { return sample; }", encoding="utf-8")
+    main.write_text("include \"Bio.culs\"; protocol T(sample) { return sample; }", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="LIB_IMPORT_CYCLE"):
+    with pytest.raises(ValueError, match="Include cycle detected"):
         resolve_files([main], library_roots=[tmp_path])
 
 
-def test_resolve_files_deduplicates_repeated_library_imports(tmp_path: Path):
+def test_resolve_files_deduplicates_repeated_library_includes(tmp_path: Path):
     (tmp_path / "Bio.culs").write_text(
         """
 protocol Helper(sample) {
@@ -321,8 +323,8 @@ protocol Helper(sample) {
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
-import Bio;
+include \"Bio.culs\";
+include \"Bio.culs\";
 protocol T(sample) {
   return sample;
 }
@@ -336,7 +338,7 @@ protocol T(sample) {
     assert helpers[0].module == "Bio"
 
 
-def test_imported_single_protocol_does_not_create_legacy_entry(tmp_path: Path):
+def test_included_single_protocol_does_not_create_legacy_entry(tmp_path: Path):
     from culsma.pipeline.compile import compile_ast
     from culsma.pipeline.entrypoints import resolve_entry
 
@@ -349,7 +351,7 @@ protocol OnlyLibraryProtocol {
         encoding="utf-8",
     )
     main = tmp_path / "main.culs"
-    main.write_text("import Bio;\n", encoding="utf-8")
+    main.write_text("include \"Bio.culs\";\n", encoding="utf-8")
 
     bundle = resolve_files([main], include_bundled_stdlib=False, library_roots=[tmp_path])
     ir = compile_ast(bundle.prepared_program).ir
@@ -360,7 +362,7 @@ protocol OnlyLibraryProtocol {
     assert [protocol.source_role for protocol in ir.protocols] == ["dependency"]
 
 
-def test_resolve_files_rejects_imported_protocol_name_conflict_with_entry_program(tmp_path: Path):
+def test_resolve_files_rejects_included_protocol_name_conflict_with_entry_program(tmp_path: Path):
     (tmp_path / "Bio.culs").write_text(
         """
 protocol Helper(sample) {
@@ -372,7 +374,7 @@ protocol Helper(sample) {
     main = tmp_path / "main.culs"
     main.write_text(
         """
-import Bio;
+include \"Bio.culs\";
 protocol Helper(sample) {
   return sample;
 }
@@ -380,7 +382,7 @@ protocol Helper(sample) {
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="LIB_PROTOCOL_NAME_CONFLICT"):
+    with pytest.raises(ValueError, match="LOAD_DUPLICATE_PROTOCOL_NAME"):
         resolve_files([main], library_roots=[tmp_path])
 
 
@@ -397,7 +399,7 @@ protocol Electrophoresis(sample) {
         resolve_program(program)
 
 
-def test_resolver_external_registry_contains_bundled_protocols_not_imported_library_protocols(tmp_path: Path):
+def test_resolver_external_registry_contains_bundled_protocols_not_included_library_protocols(tmp_path: Path):
     (tmp_path / "Bio.culs").write_text(
         """
 protocol Helper(sample) {
@@ -407,9 +409,45 @@ protocol Helper(sample) {
         encoding="utf-8",
     )
     main = tmp_path / "main.culs"
-    main.write_text("import Bio; protocol T(sample) { return sample; }", encoding="utf-8")
+    main.write_text("include \"Bio.culs\"; protocol T(sample) { return sample; }", encoding="utf-8")
 
     bundle = resolve_files([main], library_roots=[tmp_path])
     registry_names = {protocol.name for protocol in bundle.external_protocol_registry}
     assert "Helper" not in registry_names
     assert any(isinstance(protocol, ProtocolDecl) for protocol in bundle.external_protocol_registry)
+
+
+def test_library_include_keeps_nested_file_module_identity(tmp_path):
+    root = tmp_path / 'installed'
+    root.mkdir()
+    (root / 'Bio.culs').write_text('include "Helpers.culs"; protocol BioMain(x) { return Helpers.Helper(x = x); }')
+    (root / 'Helpers.culs').write_text('protocol Helper(x) { return x; } let ignored = 7;')
+    entry = tmp_path / 'main.culs'
+    entry.write_text('include "Bio.culs"; include "Helpers.culs"; let answer = Bio.BioMain(x = 42);')
+    bundle = resolve_files([entry], library_roots=[root])
+    assert {(p.name, p.module) for p in bundle.parsed_program.protocols} == {('BioMain', 'Bio'), ('Helper', 'Helpers')}
+    assert len(bundle.parsed_program.statements) == 1
+    assert all(p.source_role == 'dependency' for p in bundle.parsed_program.protocols)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_source_loading_warning_survives_expansion_and_static_validation(tmp_path, legacy):
+    from culsma.pipeline.compile import compile_ast
+    from culsma.pipeline.validate import validate
+
+    root = tmp_path / "installed"
+    root.mkdir()
+    (root / "Helpers.culs").write_text("protocol Helper(x) { return x; }")
+    (root / "Bio.culs").write_text('import Helpers; protocol Pass(x) { return Helpers.Helper(x = x); }')
+    entry = tmp_path / "main.culs"
+    declaration = "import Bio;" if legacy else 'include "Bio.culs";'
+    entry.write_text(declaration + ' include "Bio.culs"; let answer = Bio.Pass(x = 42);')
+    frontend = resolve_files([entry], library_roots=[root])
+    assert len(frontend.parsed_program.protocols) == 2
+    compiled = compile_ast(frontend.prepared_program)
+    validated = validate(compiled.ir, analysis=compiled.analysis)
+    assert validated.ok
+    warnings = [d for d in validated.diagnostics if d.code == "LOAD_IMPORT_DEPRECATED"]
+    assert len(warnings) == (2 if legacy else 1)
+    assert tuple(warnings) == compiled.analysis.source_diagnostics
+    assert all(w.severity == "warning" for w in warnings)
