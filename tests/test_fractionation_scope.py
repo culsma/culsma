@@ -162,3 +162,29 @@ def test_collected_containers_remain_usable_after_fraction_scope_exit():
     _, result = execute(scoped(READ) + 's << [w:5uL];')
     assert result.ok, result.diagnostics
     assert _container_by_label(material(result)['containers'], 'waste')['volume_uL'] == 5
+
+
+@pytest.mark.parametrize('program', [DENSITY, CHROMATOGRAPHY])
+@pytest.mark.parametrize('scoped', [False, True])
+@pytest.mark.parametrize('authored', [False, True])
+def test_group_fractionation_keeps_each_members_ordered_parts(program, scoped, authored):
+    from test_separation_scope import GROUP_SAMPLE
+    fates = ',component_fates={B:[0%,25%,75%]}' if authored else ''
+    action = f'frac(sample=g,program={program}{fates})'
+    read = 'repeat i in schedule(start=0,end=1,step=1) {w << [g[i].contents[1]];}'
+    body = 'with ' + action + ' {' + read + '}' if scoped else action + ';' + read
+    plan, result = execute(body, GROUP_SAMPLE)
+    assert result.ok, result.diagnostics
+    assert sum(step.op == 'frac' for step in plan.plans[0].steps) == 1
+    state = material(result)
+    share = 0.25 if authored else 1/3
+    for label, initial in [('A',100), ('B',200)]:
+        item = _container_by_label(state['containers'], label)
+        assert item['volume_uL'] == pytest.approx(initial * (1-share))
+        assert item['components']['B'] == pytest.approx(initial * (1-share))
+    assert _container_by_label(state['containers'], 'waste')['volume_uL'] == pytest.approx(300*share)
+    assert len(state['containers']) == 3
+    assert len(state['contents_states']) == 2
+    for record in state['contents_states'].values():
+        assert list(record['slot_contract']) == ['0','1','2']
+        assert record['valid'] is not scoped

@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- In-place `sep` and `frac` accept explicit container groups across their program
+  families, preserving one authored operation and independent per-container
+  portions. Scoped calls retain and expire access for every selected member;
+  failed batch calculations leave material state unchanged.
+
 - File dependencies use `include "Module.culs";`. Includes search beside their
   source file first, then configured `--library-root` directories in order. Absolute
   paths resolve directly. Installed-library clients supply their directories

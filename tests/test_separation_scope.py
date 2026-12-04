@@ -136,3 +136,89 @@ def test_nested_contexts_and_replacement_respect_source_ownership(inner, ok):
     assert replay_events(result.events).artifacts['material_state'] == material
     if not ok:
         assert any(d.code == 'MAT_CONTENTS_STATE_NOT_INDEXED' for d in result.diagnostics)
+
+
+GROUP_SAMPLE = '''
+let a=tube(label="A",capacity=1mL,load=[content(kind=ContentKind.FORMULATION,type=ContentType.BUFFER,code="B"):100uL]);
+let b=tube(label="B",capacity=1mL,load=[content(kind=ContentKind.FORMULATION,type=ContentType.BUFFER,code="B"):200uL]);
+let g=group([a,b]);
+let w=tube(label="waste",capacity=1mL);
+'''
+
+
+@pytest.mark.parametrize('program,extra,index', [
+    ('centrifuge_program(drive=300g)', '', 0),
+    ('magnetic_program(duration=1min)', '', 1),
+    ('filtration_program(membrane=MembraneType.FILTER_MEMBRANE,drive=FiltrationDrive.PRESSURE)', '', 0),
+    ('centrifugal_filtration_program(membrane=MembraneType.FILTER_MEMBRANE,drive=300g)', '', 0),
+    ('phase_partition_program(solvent="solvent")', ',component_fates={B:{target_phase:100%,other_phase:0%}}', 0),
+    ('precipitation_program(reagent="reagent")', ',component_fates={B:{precipitate:0%,supernatant:100%}}', 1),
+    ('field_program(voltage=100V)', ',component_fates={B:{target_band_fraction:100%,non_target_fraction:0%}}', 0),
+    ('disrupt_program(duration=1min)', '', 0),
+])
+@pytest.mark.parametrize('scoped', [False, True])
+def test_group_separation_preserves_member_material_and_one_stage(program, extra, index, scoped):
+    action = f'sep(sample=g,program={program}{extra})'
+    read = f'repeat i in schedule(start=0,end=1,step=1) {{w << [g[i].contents[{index}]:10uL];}}'
+    # Magnetic collection needs its retaining context; other standalone programs
+    # can be collected after the centrifugation/processing environment ends.
+    if scoped:
+        body = 'with env(thermal=4C,duration=5min) {with ' + action + ' {' + read + '}}'
+    else:
+        body = 'with env(thermal=4C,duration=5min) {' + action + ';}'
+        body += 'with env(field=magnetic_rack) {' + read + '}' if program.startswith('magnetic') else read
+    plan, result = execute(body, GROUP_SAMPLE)
+    assert result.ok, result.diagnostics
+    entries = [step for step in plan.plans[0].steps if step.op == 'sep']
+    assert len(entries) == 1
+    assert entries[0].args['sample']['kind'] == 'IRGroup'
+    assert 'env' in entries[0].gate
+    if not scoped:
+        assert all('env' not in (step.gate or {}) for step in plan.plans[0].steps
+                   if step.op == 'Mutation' and not program.startswith('magnetic'))
+    state = result.state.artifacts['material_state']
+    assert replay_events(result.events).artifacts['material_state'] == state
+    for label, amount in [('A', 90), ('B', 190), ('waste', 20)]:
+        item = _container_by_label(state['containers'], label)
+        assert item['volume_uL'] == pytest.approx(amount)
+        assert item['components']['B'] == pytest.approx(amount)
+    assert len(state['containers']) == 3  # No materialized output containers.
+    assert len(state['contents_states']) == 2
+    for record in state['contents_states'].values():
+        assert record['valid'] is not scoped
+        if scoped:
+            assert record['invalid_reason'] == 'separation_scope_ended'
+
+
+@pytest.mark.parametrize('inner,ok', [
+    ('sep(sample=a,program=magnetic_program(duration=1min));', True),
+    ('with sep(sample=a,program=magnetic_program(duration=1min)) {}', False),
+])
+def test_group_scope_owns_member_refresh_and_member_scope_expiry(inner, ok):
+    _, result = execute('with sep(sample=g,program=magnetic_program(duration=1min)) {'
+                        + inner + 'w << [a.contents[1]:10uL];}', GROUP_SAMPLE)
+    assert result.ok is ok, result.diagnostics
+    state = result.state.artifacts['material_state']
+    assert all(not record['valid'] for record in state['contents_states'].values())
+    assert replay_events(result.events).artifacts['material_state'] == state
+
+
+def test_bind_group_result_matches_each_member_to_its_magnetic_scope():
+    from culsma.runtime.material.separation_scope import bind_result, scope_contains_source
+    from culsma.runtime.material.refs import resolve_structured_ref
+    from dataclasses import replace
+    _, result = execute('sep(sample=g,program=magnetic_program(duration=1min));', GROUP_SAMPLE)
+    state = result.state.artifacts['material_state']
+    plan, _ = execute('with sep(sample=g,program=magnetic_program(duration=1min)) {}', GROUP_SAMPLE)
+    step = next(s for s in plan.plans[0].steps if s.op == 'sep')
+    scope = step.gate['separation_scopes'][0]
+    for record in state['contents_states'].values():
+        record['step_id'] = step.step_id
+    bind_result(replace(step, gate={'separation_scopes': [scope]}), state)
+    for source, record in state['contents_states'].items():
+        assert scope_contains_source(scope, state, source)
+        assert record['owner_separation_scope'] == scope['scope_id']
+        assert record['preservation_contract']['separation_scope'] == scope['scope_id']
+    waste = resolve_structured_ref(state, {'kind':'IRIdentifier','name':'w'}, create_if_identifier=False)
+    assert not scope_contains_source(scope, state, waste)
+    assert scope_contains_source({'sample':{'kind':'IRIdentifier','name':'w'}}, state, waste)

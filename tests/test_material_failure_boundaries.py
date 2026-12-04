@@ -255,16 +255,22 @@ def test_group_failure_retains_successful_members_without_leaking_failed_preview
     assert replayed.artifacts['material_state'] == result.state.artifacts['material_state']
 
 
+GROUP_PROGRAMS = [
+    ('sep', 'magnetic_program(duration=1min)'),
+    ('sep', 'centrifuge_program(drive=300g)'),
+    ('frac', 'density_gradient_program(axis=DensityGradientAxis.DENSITY,order=DensityGradientOrder.TOP_TO_BOTTOM,bins=3)'),
+]
+
+
+@pytest.mark.parametrize('op,program', GROUP_PROGRAMS)
 @pytest.mark.parametrize('members,success', [(['a', 'b'], True), (['a', 'a'], False), (['a', 'missing'], False), ([], False)])
-def test_magnetic_group_applies_once_to_each_distinct_source(material_state, members, success):
+def test_group_applies_once_to_each_distinct_source(material_state, members, success, op, program):
     from culsma.runtime.material.contents_state import MaterialIndexedPartsStateManager
 
     before = deepcopy(material_state)
-    step = PlanStep('retain', 'sep', {
-        'sample': {'kind': 'IRGroup', 'elements': [ident(name) for name in members]},
-        'program': {'kind': 'IRCall', 'name': 'magnetic_program', 'args': []},
-    })
-    result = MaterialIndexedPartsStateManager(MaterialCompute().material_effect_adapter).apply_magnetic_group(step, material_state)
+    step = compile_source(PREFIX + f'{op}(sample=a,program={program});').plans[0].steps[-1]
+    step.args['sample'] = {'kind': 'IRGroup', 'elements': [ident(name) for name in members]}
+    result = MaterialIndexedPartsStateManager(MaterialCompute().material_effect_adapter).apply_group(step, material_state)
     assert result.ok is success
     assert material_state == before
     if success:
@@ -275,23 +281,75 @@ def test_magnetic_group_applies_once_to_each_distinct_source(material_state, mem
         assert result.delta == {}
 
 
-def test_group_magnetic_failure_rolls_back_an_already_partitioned_member(material_state, monkeypatch):
+@pytest.mark.parametrize('op,program', GROUP_PROGRAMS)
+def test_group_failure_rolls_back_an_already_partitioned_member(material_state, monkeypatch, op, program):
     from culsma.runtime.material.contents_state import MaterialIndexedPartsStateManager
     from culsma.runtime.material.diagnostics import diagnostic_result
 
     manager = MaterialIndexedPartsStateManager(MaterialCompute().material_effect_adapter)
-    apply = manager.apply_sep
+    apply = getattr(manager, 'apply_' + op)
     before = deepcopy(material_state)
     def fail_second(step, working):
         if step.args['sample'] == ident('b'):
             assert working != before
             return diagnostic_result(step, working, 'MAT_BINDING_NOT_FOUND', 'unavailable second member')
         return apply(step, working)
-    monkeypatch.setattr(manager, 'apply_sep', fail_second)
-    step = PlanStep('retain', 'sep', {
-        'sample': {'kind': 'IRGroup', 'elements': [ident('a'), ident('b')]},
-        'program': {'kind': 'IRCall', 'name': 'magnetic_program', 'args': []},
-    })
-    result = manager.apply_magnetic_group(step, material_state)
+    monkeypatch.setattr(manager, 'apply_' + op, fail_second)
+    step = compile_source(PREFIX + f'{op}(sample=a,program={program});').plans[0].steps[-1]
+    step.args['sample'] = {'kind': 'IRGroup', 'elements': [ident('a'), ident('b')]}
+    result = manager.apply_group(step, material_state)
     assert not result.ok and result.delta == {}
     assert result.material_state == material_state == before
+
+
+@pytest.mark.parametrize('value,expected', [
+    ({'kind':'IRGroup','elements':[ident('a'),ident('b')]}, ['a','b']),
+    ({'kind':'IRGroup','elements':[]}, []),
+    ({'kind':'IRGroup','elements':[ident('a'),ident('missing')]}, None),
+    ({'kind':'IRGroup','elements':None}, None),
+    (ident('a'), None),
+])
+def test_resolve_group_members_without_creating_containers(material_state, value, expected):
+    from culsma.runtime.material.refs import resolve_structured_ref, resolve_structured_ref_group_ids
+    before = deepcopy(material_state)
+    actual = resolve_structured_ref_group_ids(material_state, value)
+    wanted = None if expected is None else [resolve_structured_ref(material_state, ident(name), create_if_identifier=False) for name in expected]
+    assert actual == wanted
+    assert material_state == before
+
+
+@pytest.mark.parametrize('op,program', GROUP_PROGRAMS)
+def test_group_return_binding_is_not_implicitly_flattened(material_state, op, program):
+    step = compile_source(PREFIX + f'{op}(sample=a,program={program});').plans[0].steps[-1]
+    step.args.update(sample={'kind':'IRGroup','elements':[ident('a'),ident('b')]}, bind={'kind':'IRString','value':'outputs'})
+    before = deepcopy(material_state)
+    manager = MaterialCompute().state_manager.indexed_parts_state_manager
+    result = manager.apply_group(step, material_state)
+    assert not result.ok
+    assert 'in-place' in result.diagnostics[0].message
+    assert result.material_state == material_state == before
+
+
+@pytest.mark.parametrize('op,program', [('agit', {'kind':'IRCall','name':'magnetic_program','args':[]}), ('sep', None)])
+def test_group_rejects_missing_program_or_wrong_operation(material_state, op, program):
+    step = PlanStep('group', op, {'sample':{'kind':'IRGroup','elements':[ident('a')]}, 'program':program})
+    result = MaterialCompute().state_manager.indexed_parts_state_manager.apply_group(step, material_state)
+    assert not result.ok
+    assert result.material_state == material_state
+
+
+@pytest.mark.parametrize('op,program,fates,code', [
+    ('sep', 'centrifuge_program(drive=300g)', '{B:{supernatant:75%,pellet:25%}}', 'MAT_SEPARATION_FATE_COMPONENT_NOT_FOUND'),
+    ('frac', 'density_gradient_program(axis=DensityGradientAxis.DENSITY,order=DensityGradientOrder.TOP_TO_BOTTOM,bins=3)', '{B:[0%,25%,75%]}', 'MAT_FRACTION_FATE_COMPONENT_NOT_FOUND'),
+])
+def test_group_allocation_rules_validate_every_members_own_content(op, program, fates, code):
+    from test_separation_scope import GROUP_SAMPLE
+    declarations = GROUP_SAMPLE.replace('code="B"):200uL', 'code="OTHER"):200uL')
+    initial = run(compile_source(declarations), StubDriver())
+    before = deepcopy(initial.state.artifacts['material_state'])
+    plan = compile_source(declarations + f'{op}(sample=g,program={program},component_fates={fates});')
+    result = run(plan, StubDriver())
+    assert not result.ok
+    assert any(d.code == code for d in result.diagnostics)
+    assert result.state.artifacts['material_state'] == before
+    assert replay_events(result.events).artifacts['material_state'] == before

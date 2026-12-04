@@ -159,6 +159,22 @@ def resolve_structured_ref(state: dict[str, Any], value: Any, *, create_if_ident
     return None
 
 
+def resolve_structured_ref_group_ids(state: dict[str, Any], value: Any) -> list[str] | None:
+    """Resolve every explicit group member without creating missing containers."""
+    if not isinstance(value, dict) or value.get("kind") != "IRGroup":
+        return None
+    elements = value.get("elements")
+    if not isinstance(elements, list):
+        return None
+    sample_ids = []
+    for element in elements:
+        sample_id = resolve_structured_ref(state, element, create_if_identifier=False)
+        if sample_id is None:
+            return None
+        sample_ids.append(sample_id)
+    return sample_ids
+
+
 def resolve_content_ref(state: dict[str, Any], name: str) -> str | None:
     registry = state.setdefault("content_registry", {})
     bindings = state.setdefault("content_bindings", {})

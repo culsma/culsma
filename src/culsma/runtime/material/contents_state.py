@@ -53,6 +53,7 @@ from culsma.runtime.material.refs import (
     is_serialized_pair,
     ref_display,
     resolve_structured_ref,
+    resolve_structured_ref_group_ids,
     resolve_target_ref,
 )
 from culsma.runtime.material.result import MaterialUpdateResult
@@ -298,25 +299,37 @@ class MaterialIndexedPartsStateManager:
             f"Unsupported contents-state transition '{transition_plan.transition}'",
         )
 
-    def apply_magnetic_group(self, step: PlanStep, state: dict[str, Any]) -> MaterialUpdateResult:
-        """Apply one in-place magnetic step atomically to distinct selected members."""
-        group = step.args["sample"]
-        sources = self._resolve_structured_ref_group_ids(state, group)
+    def apply_group(self, step: PlanStep, state: dict[str, Any]) -> MaterialUpdateResult:
+        """Apply one in-place separation or fractionation to independent members."""
+        program = arg_call(step.args.get("program"))
+        if step.op not in {"sep", "frac"} or program is None:
+            return diagnostic_result(
+                step, state, "MAT_BINDING_NOT_FOUND",
+                "Group processing requires sep/frac and a program",
+            )
+        if arg_string(step.args.get("bind")) is not None:
+            return diagnostic_result(
+                step, state, "MAT_BINDING_NOT_FOUND",
+                "Group sep/frac requires an in-place call; select one member for returned output containers",
+            )
+        group = step.args.get("sample")
+        sources = resolve_structured_ref_group_ids(state, group)
         if not sources or len(set(sources)) != len(sources):
-            return diagnostic_result(step, state, "MAT_BINDING_NOT_FOUND", "Expected distinct resolved magnetic samples")
+            return diagnostic_result(step, state, "MAT_BINDING_NOT_FOUND", "Expected distinct resolved sample containers")
         working = state
         members = []
         diagnostics = []
+        apply_member = self.apply_sep if step.op == "sep" else self.apply_frac
         for element in group["elements"]:
             member = replace(step, args={**step.args, "sample": element})
-            result = self.apply_sep(member, working)
+            result = apply_member(member, working)
             diagnostics.extend(result.diagnostics)
             if not result.ok:
                 return MaterialUpdateResult(state, diagnostics)
             working = result.material_state
             members.append(result.delta)
         return MaterialUpdateResult(working, diagnostics, {
-            "op": "sep", "mode": "contents_state", "program_kind": "magnetic_program",
+            "op": step.op, "mode": "contents_state", "program_kind": program.get("name"),
             "sources": sources, "members": members,
         })
 
@@ -328,9 +341,7 @@ class MaterialIndexedPartsStateManager:
             return diagnostic_result(step, state, "MAT_BINDING_NOT_FOUND", "sep requires sample/program")
 
         if isinstance(sample_arg, dict) and sample_arg.get("kind") == "IRGroup":
-            if program.get("name") != "magnetic_program" or bind_name is not None:
-                return diagnostic_result(step, state, "MAT_BINDING_NOT_FOUND", "Group separation requires an in-place magnetic program")
-            return self.apply_magnetic_group(step, state)
+            return self.apply_group(step, state)
 
         source_id = resolve_structured_ref(state, sample_arg, create_if_identifier=False)
         if source_id is None:
@@ -468,6 +479,9 @@ class MaterialIndexedPartsStateManager:
         )
 
     def apply_frac(self, step: PlanStep, state: dict[str, Any]) -> MaterialUpdateResult:
+        sample = step.args.get("sample")
+        if isinstance(sample, dict) and sample.get("kind") == "IRGroup":
+            return self.apply_group(step, state)
         request = resolve_fractionation_request(step, state)
         if isinstance(request, MaterialEffectFailure):
             return diagnostic_result(step, state, request.code, request.message)
@@ -559,7 +573,7 @@ class MaterialIndexedPartsStateManager:
             return MaterialUpdateResult(material_state=state, diagnostics=[], delta={})
         if isinstance(sample_arg, dict) and sample_arg.get('kind') == 'plate_ref':
             return self.apply_plate_tap(step, state, sample_arg)
-        sample_ids = self._resolve_structured_ref_group_ids(state, sample_arg)
+        sample_ids = resolve_structured_ref_group_ids(state, sample_arg)
         if sample_ids is not None:
             impacts = {
                 sample_id: record_impact(sample_id)
@@ -616,20 +630,6 @@ class MaterialIndexedPartsStateManager:
             delta={'op': 'agit', 'plate': reference.to_dict(), 'samples': sample_ids,
                    'contents_state_impacts': impacts},
         )
-
-    def _resolve_structured_ref_group_ids(self, state: dict[str, Any], value: Any) -> list[str] | None:
-        if not isinstance(value, dict) or value.get("kind") != "IRGroup":
-            return None
-        elements = value.get("elements")
-        if not isinstance(elements, list):
-            return None
-        sample_ids: list[str] = []
-        for element in elements:
-            sample_id = resolve_structured_ref(state, element, create_if_identifier=False)
-            if sample_id is None:
-                return None
-            sample_ids.append(sample_id)
-        return sample_ids
 
     def apply_mutation_transition(self, step: PlanStep, state: dict[str, Any]) -> MaterialUpdateResult:
         target_expr = step.args.get("target")
