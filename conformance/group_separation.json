@@ -2,7 +2,6 @@
   "decision": "GROUP-SEPARATION-183",
   "status": "implemented_local",
   "reference_sections": [
-    "6.3.10.3",
     "6.3.12",
     "6.3.13"
   ],
