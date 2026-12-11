@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Generic, TypeVar, Protocol, Mapping, AbstractSet, Any
+from typing import Generic, TypeVar, Protocol, Mapping, Any
 from types import MappingProxyType
+from .parameter_contracts import CallParameterContract, ParameterRule
 
 E = TypeVar("E", bound=Enum)
 
@@ -71,32 +72,6 @@ class EnumParameterContract(Protocol):
 
     @property
     def wire_values(self) -> tuple[str, ...]: ...
-
-
-class ParameterRule(Protocol):
-    parameters: AbstractSet[str]
-
-    def validate(self, values: Mapping[str, Any], present: AbstractSet[str]) -> None: ...
-
-
-@dataclass(frozen=True)
-class CallParameterContract:
-    """Domain fields and dependent rules; stages own resolution and diagnostics."""
-
-    fields: Mapping[str, "EnumParameterContract | RecordParameterContract"]
-    rules: tuple[ParameterRule, ...] = ()
-
-    def __post_init__(self):
-        object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields)))
-        object.__setattr__(self, 'rules', tuple(self.rules))
-        for rule in self.rules:
-            if not set(rule.parameters) <= self.fields.keys():
-                raise ValueError('Rule dependencies must have registered parameter contracts')
-
-    def validate_resolved(self, values: Mapping[str, Any], present: AbstractSet[str]) -> None:
-        for rule in self.rules:
-            if set(rule.parameters) <= values.keys():
-                rule.validate(values, present)
 
 
 @dataclass(frozen=True)

@@ -735,7 +735,8 @@ def test_plan_static_repeat_parameter_requires_integer_count():
 def test_plan_statement_lyse_lowers_to_env_gate_and_no_legacy_lyse_step():
     src = 'protocol T { let lysed = Lyse(sample = sample_tube, buffer = lysis_input, duration = 10min, temp = 4C); let sep_group = sep(sample = lysed, program = sep_program(mode = "centrifuge", speed = 12000g, duration = 5min)); }'
     plan = lower_ir_to_plan(compile_to_ir(parse(src)))
-    steps = plan.plans[0].steps
+    assert any(step.op == 'check_protocol_inputs' for step in plan.plans[0].steps)
+    steps = [step for step in plan.plans[0].steps if step.op != 'check_protocol_inputs']
     ops = [step.op for step in steps]
     assert "Lyse" not in ops
     assert ops[:3] == ["Mutation", "sep", "Mutation"]
@@ -877,7 +878,8 @@ protocol T {
 }
 """
     plan = lower_ir_to_plan(compile_to_ir(parse(src)))
-    steps = plan.plans[0].steps
+    assert any(step.op == 'check_protocol_inputs' for step in plan.plans[0].steps)
+    steps = [step for step in plan.plans[0].steps if step.op != 'check_protocol_inputs']
     ops = [step.op for step in steps]
     assert "Electrophoresis" not in ops
     assert ops == ["assign_local", "assign_local", "sep", "Mutation", "img"]

@@ -45,6 +45,7 @@ from culsma.pipeline.ir_nodes import (
     IRWithEnv,
 )
 from culsma.pipeline.scope import ScopeAnalyzer
+from culsma.pipeline.protocol_inputs import map_protocol_inputs
 
 from .context import BlockContext, CompileSession, _require_span
 from .expressions import ExprCompiler
@@ -410,6 +411,7 @@ class LetHandler(BaseStatementCompileHandler):
                 name=stmt.name,
                 value=lowering_ctx.expr_compiler.compile(value),
                 span=stmt.span,
+                protocol_inputs=map_protocol_inputs(stmt.protocol_inputs, lowering_ctx.expr_compiler.compile),
             )
         ]
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from culsma.pipeline.parameter_validation import DEFAULT_PARAMETER_VALIDATOR, ParameterValidationError
+
 from culsma.common.value_contracts import VALUE_CONTRACTS, UNRESOLVED_VALUE
 from culsma.runtime.value_adapters import AdaptedValue, create_value_adapter_registry
 from culsma.runtime.value_adapters.contracts import QuantityDisplayValue
@@ -387,27 +389,27 @@ def _eval_local_runtime_constructor(
     raw_args = expr.get("args")
     if not isinstance(raw_args, list):
         raw_args = []
-    kwargs: dict[str, Any] = {}
+    kwargs: list[tuple[str, Any]] = []
     for raw_arg in raw_args:
         if not isinstance(raw_arg, dict):
             continue
         arg_name = raw_arg.get("name")
         if not isinstance(arg_name, str):
             continue
-        kwargs[arg_name] = _eval_runtime_constructor_arg(raw_arg.get("value"), state)
+        kwargs.append((arg_name, _eval_runtime_constructor_arg(raw_arg.get("value"), state)))
 
     try:
-        kwargs = DEFAULT_EXTERNAL_PARAMETER_NORMALIZER.normalize_runtime_arguments(name, kwargs)
+        kwargs = DEFAULT_PARAMETER_VALIDATOR.normalize_runtime_arguments(name, kwargs)
+    except ParameterValidationError:
+        raise
     except (TypeError, ValueError) as error:
         raise RuntimeParameterError(str(error)) from error
 
     if name == "markers":
-        raw_items = kwargs.get("items")
-        items = raw_items if isinstance(raw_items, list) else []
         return {
             "kind": "marker_panel_ref",
             "label": target_name,
-            "items": list(items),
+            "items": list(kwargs['items']),
         }
     if name == "stream":
         return StreamValueBuilder.build(kwargs, state, target_name=target_name)
@@ -833,7 +835,7 @@ def _resolve_step_runtime_args(step: PlanStep, state: RuntimeState) -> PlanStep:
     return PlanStep(
         step_id=step.step_id,
         op=step.op,
-        args=DEFAULT_EXTERNAL_PARAMETER_NORMALIZER.normalize_runtime_arguments(step.op, PlateRuntimeValueResolver().arguments(step, state)),
+        args=DEFAULT_PARAMETER_VALIDATOR.normalize_runtime_arguments(step.op, PlateRuntimeValueResolver().arguments(step, state)),
         deps=list(step.deps),
         gate=gate,
         span=step.span,

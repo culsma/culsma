@@ -96,9 +96,12 @@ def test_missing_dependency_fails_explicitly_and_binding_is_single_assignment():
         binding.service = RecordingNamespace()
 
 
-@pytest.mark.parametrize('module', ['fractionation.py', 'stream.py', 'constraints/contracts.py', 'content.py', 'separation.py', 'data.py'])
-def test_domains_depend_only_on_port_not_implementation_or_composition(module):
-    root = Path(__file__).resolve().parents[1] / 'src/culsma/domains'
+@pytest.mark.parametrize('module', [
+    'domains/fractionation.py', 'language/stream/contracts.py', 'domains/constraints/contracts.py',
+    'domains/content.py', 'domains/separation.py', 'language/data/contracts.py',
+])
+def test_family_contracts_depend_only_on_port_not_implementation_or_composition(module):
+    root = Path(__file__).resolve().parents[1] / 'src/culsma'
     tree = ast.parse((root / module).read_text())
     imports = [node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
     assert any(name and name.startswith('culsma.common.') for name in imports)

@@ -6,6 +6,7 @@ from culsma.common.quantity_arithmetic import QuantityDimension, UNIT_SCALES
 from culsma.domains.environment import EnvironmentKey
 
 from culsma.pipeline.expression_resolution import resolve_expression, ResolutionStatus
+from culsma.pipeline.protocol_inputs import map_protocol_inputs
 
 from culsma.domains.scheduling import SCHEDULE_MODE, DEFAULT_SCHEDULE_MODE
 from culsma.pipeline.external_inputs import ExternalInputResolver, ExternalInputScope, ExternalInputStatus
@@ -407,7 +408,8 @@ def _resolve_let_bound_expr(expr: Expression, let_bindings: dict[str, Expression
 
 def _substitute_statement(stmt, binding: str, value: Expression):
     if isinstance(stmt, LetStatement):
-        return LetStatement(name=stmt.name, value=_substitute_expr(stmt.value, binding, value), span=stmt.span)
+        return LetStatement(name=stmt.name, value=_substitute_expr(stmt.value, binding, value), span=stmt.span,
+                            protocol_inputs=map_protocol_inputs(stmt.protocol_inputs, lambda expr: _substitute_expr(expr, binding, value)))
     if isinstance(stmt, AssignStatement):
         return AssignStatement(target=_substitute_expr(stmt.target, binding, value), value=_substitute_expr(stmt.value, binding, value), span=stmt.span)
     if isinstance(stmt, StepCall):

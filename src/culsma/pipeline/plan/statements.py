@@ -33,6 +33,7 @@ from culsma.pipeline.ir_nodes import (
     IRWithEnv,
 )
 from culsma.pipeline.plan_nodes import PlanStep
+from culsma.pipeline.protocol_inputs import protocol_input_steps
 
 from .context import PlanLoweringContext
 from .gates import append_constraints, append_env_layer, append_runtime_condition, merge_gate
@@ -243,6 +244,7 @@ class LetPlanHandler(BasePlanStatementHandler):
         state = cast(LetPlanState, state)
         if state.call is not None and state.call.name in _LOCAL_RUNTIME_CALLS:
             ctx.local_env[stmt.name] = {"kind": "IRIdentifier", "name": stmt.name}
+        _output.extend(protocol_input_steps(stmt.protocol_inputs, ctx, f'{ctx.step_id_prefix}{stmt.id}', stmt.span))
 
     def lower_let_call_to_steps(
         self,

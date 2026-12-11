@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- Protocol calls check inferred, entry-stable numeric and native parameter
+  requirements before entering the body. Missing or invalid runtime inputs stop
+  dependent actions; pass-through values and conditional uses retain their own
+  contracts. No parameter type annotations are required.
+
 - In-place `sep` and `frac` accept explicit container groups across their program
   families, preserving one authored operation and independent per-container
   portions. Scoped calls retain and expire access for every selected member;

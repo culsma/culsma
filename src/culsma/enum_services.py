@@ -9,7 +9,9 @@ from culsma.common.enum_parameters import EnumParameter
 from culsma.common.enum_type_table import EnumTypeTable
 from culsma.common.type_names import SourceTypeNamespace
 from culsma.common.type_name_contracts import TypeNamespace
-from culsma.domains import agitation, content, constraints, data, fractionation, labware, medium, readout, scheduling, separation, stream
+from culsma.domains import agitation, content, constraints, fractionation, labware, medium, readout, scheduling, separation
+from culsma.language.stream import contracts as stream
+from culsma.language.data import contracts as data
 
 CALL_PARAMETER_CONTRACTS = MappingProxyType({
     operation: contract

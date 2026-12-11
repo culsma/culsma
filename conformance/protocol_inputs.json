@@ -1,0 +1,21 @@
+{
+  "decision": "PROTOCOL-INPUTS-148",
+  "status": "implemented_local",
+  "reference_sections": [
+    "5.3.1",
+    "8.6",
+    "8.8",
+    "11.1"
+  ],
+  "scope": "Implicit numeric and native parameter requirements at protocol entry, with conditional and state-dependent checks remaining at their use sites",
+  "requirements": {
+    "PROTOCOL-INPUT-001": "tests/test_protocol_inputs.py::test_bad_input_prevents_body_side_effects",
+    "PROTOCOL-INPUT-002": "tests/test_protocol_inputs.py::test_valid_input_and_serialized_check_pass",
+    "PROTOCOL-INPUT-003": "tests/test_protocol_inputs.py::test_other_builtin_parameter_uses_reject_before_earlier_transfer",
+    "PROTOCOL-INPUT-004": "tests/test_protocol_inputs.py::test_null_passthrough_and_unused_branch_remain_legal",
+    "PROTOCOL-INPUT-005": "tests/test_protocol_inputs.py::test_nested_call_rejects_before_outer_body",
+    "PROTOCOL-INPUT-006": "tests/test_protocol_inputs.py::test_loop_expansion_preserves_input_check",
+    "PROTOCOL-INPUT-007": "tests/test_protocol_inputs.py::test_runtime_check_survives_plan_json_round_trip",
+    "PROTOCOL-INPUT-008": "tests/test_parameter_validation.py::test_direct_and_protocol_forwarded_runtime_inputs_agree"
+  }
+}

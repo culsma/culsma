@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from culsma.domains.fractionation import ACTIVE_CHROMATOGRAPHY_REGISTRY
-from culsma.domains.separation import validate_centrifugal_drive
 from culsma.domains.content import CONTENT_CONTRACT
 from culsma.domains.environment import (
     ENVIRONMENT_DIMENSIONS, SOURCE_ENVIRONMENT_KEYS, EnvironmentKey, EnvironmentValueError,
@@ -15,6 +14,7 @@ from culsma.pipeline.external_inputs import ExternalInputResolver, ExternalInput
 from culsma.pipeline.quantity_evaluation import (
     DeferredNumeric, InvalidNumeric, DeferredQuantity, evaluate_quantity,
 )
+from culsma.pipeline.parameter_validation import ParameterValidation
 from culsma.pipeline.expression_resolution import resolve_expression, ResolutionStatus
 
 from typing import Any, Literal
@@ -64,22 +64,12 @@ _ENV_DIMENSION_DIAGNOSTICS = {
 }
 
 
-
-
-_LEGACY_UNIT_ALIASES: dict[str, str] = {
-    "sec": "s",
-    "hr": "h",
-    "pct": "%",
-    "ul": "uL",
-    "ml": "mL",
-}
-
 _ASSIGNABLE_TYPES = {"bool", "int", "text", "quantity"}
 _MATERIAL_SAMPLE_CALLS = {"sep", "frac", "img", "ecp", "phy", "stream"}
 _MATERIAL_SAMPLE_STEPS = _MATERIAL_SAMPLE_CALLS | {"agit"}
 
 
-class TypecheckExpressionServices:
+class TypecheckExpressionServices(ParameterValidation):
     def typecheck_with_env(self, stmt: IRWithEnv, *, expr_bindings: dict[str, Any]) -> list[Diagnostic]:
         diagnostics: list[Diagnostic] = []
         bounds_diagnostics: list[Diagnostic] = []
@@ -163,33 +153,10 @@ class TypecheckExpressionServices:
             )
             if not isinstance(source, IRPair):
                 continue
-            amount = self.resolve_bound_expr(source.right, expr_bindings)
-            diagnostics.extend(
-                self.validate_quantity_dimensions(
-                    amount,
-                    expr_bindings=expr_bindings,
-                    expected=[QuantityDimension.VOLUME, QuantityDimension.MASS, QuantityDimension.COUNT],
-                    non_quantity_code="TYPE_MUTATION_QUANTITY_UNIT_REQUIRED",
-                    mismatch_code="TYPE_MUTATION_QUANTITY_DIMENSION_MISMATCH",
-                    unknown_code="TYPE_UNKNOWN_UNIT",
-                    missing_unit_code="TYPE_MUTATION_QUANTITY_UNIT_REQUIRED",
-                    label="mutation quantified source",
-                    span=source.right.span or source.span or stmt.span,
-                    node_id=stmt.id,
-                )
-            )
-            amount = self.coerce_quantity_like(amount, expr_bindings)
-            if isinstance(amount, IRQuantity) and amount.unit == "cells" and (
-                amount.value < 0 or not float(amount.value).is_integer()
-            ):
-                diagnostics.append(
-                    Diagnostic(
-                        code="TYPE_CELL_COUNT_VALUE_INVALID",
-                        message="mutation cell count must be a non-negative integer",
-                        span=source.right.span or source.span or stmt.span,
-                        node_id=stmt.id,
-                    )
-                )
+            diagnostics.extend(self.validate_mutation_amount(
+                source.right, expr_bindings=expr_bindings,
+                span=source.right.span or source.span or stmt.span, node_id=stmt.id,
+            ))
         return diagnostics
 
     def typecheck_let_call(
@@ -313,38 +280,6 @@ class TypecheckExpressionServices:
             )
         ]
 
-    def typecheck_thermal_program_call(self, call: IRCall, *, node_id: str, expr_bindings: dict[str, Any] | None = None) -> list[Diagnostic]:
-        diagnostics: list[Diagnostic] = []
-        for arg in call.args:
-            if arg.name in {"from", "to"}:
-                diagnostics.extend(
-                    self.validate_quantity_dimensions(
-                        arg.value,
-                        expr_bindings=expr_bindings,
-                        expected=[QuantityDimension.TEMPERATURE],
-                        non_quantity_code="TYPE_ENV_THERMAL_DIMENSION_MISMATCH",
-                        mismatch_code="TYPE_ENV_THERMAL_DIMENSION_MISMATCH",
-                        unknown_code="TYPE_UNKNOWN_UNIT",
-                        label=f"thermal_program arg '{arg.name}'",
-                        span=arg.span or call.span,
-                        node_id=node_id,
-                    )
-                )
-            elif arg.name == "duration":
-                diagnostics.extend(
-                    self.validate_quantity_dimensions(
-                        arg.value,
-                        expr_bindings=expr_bindings,
-                        expected=[QuantityDimension.TIME],
-                        non_quantity_code="TYPE_ENV_DURATION_DIMENSION_MISMATCH",
-                        mismatch_code="TYPE_ENV_DURATION_DIMENSION_MISMATCH",
-                        unknown_code="TYPE_UNKNOWN_UNIT",
-                        label="thermal_program arg 'duration'",
-                        span=arg.span or call.span,
-                        node_id=node_id,
-                    )
-                )
-        return diagnostics
 
     def typecheck_constructor_load(self, value: Any, *, node_id: str, expr_bindings: dict[str, Any], scope: ContentArgumentScope | None = None) -> list[Diagnostic]:
         resolved = self.resolve_bound_expr(value, expr_bindings)
@@ -418,89 +353,6 @@ class TypecheckExpressionServices:
                     )
         return diagnostics
 
-    def validate_quantity_dimensions(
-        self,
-        value: Any,
-        *,
-        expected: list[QuantityDimension],
-        non_quantity_code: str,
-        mismatch_code: str,
-        unknown_code: str,
-        missing_unit_code: str | None = None,
-        label: str,
-        span,
-        node_id: str | None,
-        expr_bindings: dict[str, Any] | None = None,
-    ) -> list[Diagnostic]:
-        try:
-            resolved = evaluate_quantity(value, expr_bindings or {})
-        except DeferredQuantity as exc:
-            resolved = exc.numeric
-            if resolved.kind == "unknown" or (resolved.kind == "quantity" and resolved.unit is None):
-                return []
-        except QuantityArithmeticError as exc:
-            code = {
-                "zero": "TYPE_QUANTITY_DIVISION_BY_ZERO",
-                "unit": unknown_code,
-                "nonfinite": "TYPE_QUANTITY_VALUE_NONFINITE",
-                "dimension": mismatch_code,
-            }.get(exc.reason, non_quantity_code)
-            return [Diagnostic(code=code, message=f"{label}: {exc}", span=span, node_id=node_id)]
-        if resolved is None:
-            return [
-                Diagnostic(
-                    code=non_quantity_code,
-                    message=f"{label} expects quantity with unit in dimensions {list(map(str, expected))}",
-                    span=span,
-                    node_id=node_id,
-                )
-            ]
-        unit = resolved.unit
-        if unit is None:
-            return [
-                Diagnostic(
-                    code=missing_unit_code or unknown_code,
-                    message=f"Unknown or missing unit for {label}",
-                    span=resolved.span or span,
-                    node_id=node_id,
-                )
-            ]
-
-        if unit not in _UNIT_TO_DIMENSION:
-            return [
-                Diagnostic(
-                    code=unknown_code,
-                    message=f"Unknown or missing unit for {label}",
-                    span=resolved.span or span,
-                    node_id=node_id,
-                )
-            ]
-
-        got_dim = _UNIT_TO_DIMENSION[unit]
-        if got_dim not in expected:
-            return [
-                Diagnostic(
-                    code=mismatch_code,
-                    message=f"{label} expects {list(map(str, expected))}, got unit '{unit}' ({got_dim})",
-                    span=resolved.span or span,
-                    node_id=node_id,
-                )
-            ]
-        if unit in _LEGACY_UNIT_ALIASES:
-            canonical = _LEGACY_UNIT_ALIASES[unit]
-            return [
-                Diagnostic(
-                    code="TYPE_UNIT_LEGACY_ALIAS",
-                    message=(
-                        f"Unit '{unit}' is a legacy alias for {label}; "
-                        f"use canonical unit '{canonical}' to avoid this warning."
-                    ),
-                    span=resolved.span or span,
-                    severity="warning",
-                    node_id=node_id,
-                )
-            ]
-        return []
 
     def numeric_binding(self, value: Any, expr_bindings: dict[str, Any]) -> IRQuantity | DeferredNumeric | InvalidNumeric | None:
         """Capture known values, defer unknown values, and preserve known errors."""
@@ -519,15 +371,6 @@ class TypecheckExpressionServices:
             return value
         return DeferredNumeric("quantity" if quantity.unit is not None else "int", quantity.unit)
 
-    def coerce_quantity_like(self, value: Any, expr_bindings: dict[str, Any] | None = None) -> IRQuantity | None:
-        try:
-            return evaluate_quantity(value, expr_bindings or {})
-        except (DeferredQuantity, QuantityArithmeticError):
-            return None
-
-    def resolve_bound_expr(self, expr: Any, expr_bindings: dict[str, Any]) -> Any:
-        result = resolve_expression(expr, expr_bindings)
-        return result.value if result.status is not ResolutionStatus.INVALID else expr
 
     def typecheck_assignment(self, stmt: IRAssign, *, expr_bindings: dict[str, Any]) -> list[Diagnostic]:
         if isinstance(stmt.target, IRMember):
@@ -901,159 +744,6 @@ class TypecheckExpressionServices:
                 )
             )
         return diagnostics
-
-    def typecheck_program_call(self, call: IRCall, *, node_id: str, expr_bindings: dict[str, Any]) -> list[Diagnostic]:
-        diagnostics: list[Diagnostic] = []
-        spec = get_program_spec(call.name)
-        if spec is None:
-            return diagnostics
-
-        field_specs = {field.name: field for field in spec.fields}
-        for arg in call.args:
-            field_spec = field_specs.get(arg.name)
-            if field_spec is None:
-                continue
-            resolved = self.resolve_bound_expr(arg.value, expr_bindings)
-            if field_spec.value_kind == "quantity":
-                diagnostics.extend(
-                    self.validate_program_quantity_field(
-                        resolved,
-                        expr_bindings=expr_bindings,
-                        field_name=arg.name,
-                        program_name=call.name,
-                        dimension=field_spec.dimension,
-                        span=arg.span or call.span,
-                        node_id=node_id,
-                    )
-                )
-                continue
-            if field_spec.value_kind == "bool" and not isinstance(resolved, IRBoolean):
-                diagnostics.append(
-                    Diagnostic(
-                        code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                        message=f"Program arg '{arg.name}' in '{call.name}' expects a boolean value",
-                        span=arg.span or call.span,
-                        node_id=node_id,
-                    )
-                )
-                continue
-            if field_spec.value_kind == "int":
-                if isinstance(resolved, DeferredNumeric) and resolved.kind == "int":
-                    continue
-                if not isinstance(resolved, IRQuantity) or resolved.unit is not None or int(resolved.value) != resolved.value:
-                    diagnostics.append(
-                        Diagnostic(
-                            code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                            message=f"Program arg '{arg.name}' in '{call.name}' expects an integer literal",
-                            span=arg.span or call.span,
-                            node_id=node_id,
-                        )
-                    )
-                continue
-            if field_spec.value_kind == "list" and not isinstance(resolved, IRList):
-                diagnostics.append(
-                    Diagnostic(
-                        code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                        message=f"Program arg '{arg.name}' in '{call.name}' expects a list value",
-                        span=arg.span or call.span,
-                        node_id=node_id,
-                    )
-                )
-                continue
-            if (call.name, arg.name) in PARAMETER_CONTRACTS:
-                continue  # Exact family/shape checks are owned by external parameter contracts.
-            if field_spec.value_kind in {"text", "text_enum"} and not isinstance(resolved, (IRString, IRIdentifier)):
-                diagnostics.append(
-                    Diagnostic(
-                        code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                        message=f"Program arg '{arg.name}' in '{call.name}' expects a text-like value",
-                        span=arg.span or call.span,
-                        node_id=node_id,
-                    )
-                )
-        return diagnostics
-
-    def validate_program_quantity_field(
-        self,
-        value: Any,
-        *,
-        field_name: str,
-        program_name: str,
-        dimension: QuantityDimension | Literal["centrifuge_speed"] | None,
-        span,
-        node_id: str,
-        expr_bindings: dict[str, Any] | None = None,
-    ) -> list[Diagnostic]:
-        if dimension == "centrifuge_speed":
-            diagnostics = self.validate_quantity_dimensions(
-                value, expr_bindings=expr_bindings,
-                expected=[QuantityDimension.MASS, QuantityDimension.ROTATION_RATE],
-                non_quantity_code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                mismatch_code="TYPE_PROGRAM_FIELD_DIMENSION_MISMATCH",
-                unknown_code="TYPE_UNKNOWN_UNIT",
-                missing_unit_code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                label=f"Program arg '{field_name}' in '{program_name}'",
-                span=span, node_id=node_id,
-            )
-            if any(d.severity == "error" for d in diagnostics):
-                return diagnostics
-            try:
-                value = evaluate_quantity(value, expr_bindings or {})
-            except DeferredQuantity as exc:
-                value = exc.numeric
-                if value.kind == "unknown" or value.unit is None:
-                    return diagnostics
-            return diagnostics + self.validate_centrifuge_speed_quantity(
-                value,
-                field_name=field_name,
-                program_name=program_name,
-                span=span,
-                node_id=node_id,
-            )
-        if dimension is None:
-            return []
-        return self.validate_quantity_dimensions(
-            value,
-            expr_bindings=expr_bindings,
-            expected=[dimension],
-            non_quantity_code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-            mismatch_code="TYPE_PROGRAM_FIELD_DIMENSION_MISMATCH",
-            unknown_code="TYPE_UNKNOWN_UNIT",
-            missing_unit_code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-            label=f"Program arg '{field_name}' in '{program_name}'",
-            span=span,
-            node_id=node_id,
-        )
-
-    def validate_centrifuge_speed_quantity(self, value: Any, *, field_name: str, program_name: str, span, node_id: str) -> list[Diagnostic]:
-        if not isinstance(value, IRQuantity) and not (isinstance(value, DeferredNumeric) and value.kind == "quantity"):
-            return [
-                Diagnostic(
-                    code="TYPE_PROGRAM_FIELD_KIND_MISMATCH",
-                    message=f"Program arg '{field_name}' in '{program_name}' expects a centrifuge speed quantity",
-                    span=span,
-                    node_id=node_id,
-                )
-            ]
-        if value.unit not in {"g", "rpm"}:
-            return [
-                Diagnostic(
-                    code="TYPE_PROGRAM_FIELD_DIMENSION_MISMATCH",
-                    message=f"Program arg '{field_name}' in '{program_name}' expects unit 'g' or 'rpm'",
-                    span=span,
-                    node_id=node_id,
-                )
-            ]
-        if isinstance(value, IRQuantity):
-            try:
-                validate_centrifugal_drive((value.value, value.unit))
-            except ValueError as error:
-                return [Diagnostic(
-                    code="TYPE_PROGRAM_FIELD_VALUE_INVALID",
-                    message=f"Program arg '{field_name}' in '{program_name}': {error}",
-                    span=span, node_id=node_id,
-                )]
-        return []
 
 
 DEFAULT_TYPECHECK_EXPRESSION_SERVICES = TypecheckExpressionServices()

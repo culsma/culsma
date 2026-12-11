@@ -477,7 +477,8 @@ def test_runtime_statement_lyse_executes_expanded_primitive_path():
     )
     result = run(plan=plan, driver=StubDriver())
     assert result.ok
-    ops = [step.op for protocol in plan.plans for step in protocol.steps]
+    assert any(step.op == 'check_protocol_inputs' for protocol in plan.plans for step in protocol.steps)
+    ops = [step.op for protocol in plan.plans for step in protocol.steps if step.op != 'check_protocol_inputs']
     assert "Lyse" not in ops
     assert ops[:3] == ["Mutation", "sep", "Mutation"]
     assert ops[-1] == "sep"
@@ -2138,7 +2139,7 @@ def test_runtime_emits_binding_overwritten_event_for_fraction_rebind():
                             "program": {
                                 "kind": "IRCall",
                                 "name": "centrifuge_program",
-                                "args": [],
+                                "args": [{"name": "drive", "value": {"kind": "IRQuantity", "value": 1000, "unit": "g"}}],
                                 "span": None,
                             },
                             "bind": "sep_group",
@@ -2154,7 +2155,7 @@ def test_runtime_emits_binding_overwritten_event_for_fraction_rebind():
                             "program": {
                                 "kind": "IRCall",
                                 "name": "centrifuge_program",
-                                "args": [],
+                                "args": [{"name": "drive", "value": {"kind": "IRQuantity", "value": 1000, "unit": "g"}}],
                                 "span": None,
                             },
                             "bind": "sep_group",

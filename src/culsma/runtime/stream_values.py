@@ -2,7 +2,7 @@
 from __future__ import annotations
 from copy import deepcopy
 from typing import Any, TYPE_CHECKING
-from culsma.domains.stream import OBSERVATION_UNITS, ObservationUnitBase, ObservationUnit
+from culsma.language.stream.contracts import OBSERVATION_UNITS, ObservationUnitBase, ObservationUnit
 if TYPE_CHECKING:
     from culsma.runtime.state import RuntimeState
 
@@ -12,7 +12,7 @@ class StreamValueBuilder:
     def build(kwargs, state, *, target_name=None):
         source_ref = kwargs.get("sample")
         if not isinstance(source_ref, str):
-            source_ref = None
+            raise ValueError('Stream construction requires a checked container reference')
         unit_value = kwargs.get("unit")
         typed_unit = isinstance(unit_value, ObservationUnitBase)
         unit_kind = unit_value.value if typed_unit else unit_value

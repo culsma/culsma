@@ -45,10 +45,10 @@ def test_previous_wire_payloads_decode_without_python_paths(domain, member, expe
 
 def test_common_tools_do_not_depend_on_language_modules():
     root = Path(__file__).resolve().parents[1] / 'src/culsma/common'
-    for name in ('enum_parameters', 'enum_registration', 'enum_type_table', 'type_names', 'type_name_contracts'):
+    for name in ('parameter_contracts', 'enum_parameters', 'enum_registration', 'enum_type_table', 'type_names', 'type_name_contracts'):
         tree = ast.parse((root / f'{name}.py').read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
-                assert not (node.module or '').startswith(('culsma.domains', 'culsma.enum_services', 'culsma.pipeline', 'culsma.runtime'))
+                assert not (node.module or '').startswith(('culsma.domains', 'culsma.language', 'culsma.enum_services', 'culsma.pipeline', 'culsma.runtime'))
             elif isinstance(node, ast.Import):
-                assert not any(item.name.startswith(('culsma.domains', 'culsma.enum_services', 'culsma.pipeline', 'culsma.runtime')) for item in node.names)
+                assert not any(item.name.startswith(('culsma.domains', 'culsma.language', 'culsma.enum_services', 'culsma.pipeline', 'culsma.runtime')) for item in node.names)

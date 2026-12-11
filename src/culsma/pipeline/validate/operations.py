@@ -7,17 +7,14 @@ from typing import AbstractSet, Mapping
 from culsma.common.diagnostics import Diagnostic
 from culsma.pipeline.ir_nodes import IRCall
 from culsma.pipeline.operation_specs import OperationSpec
+from culsma.enum_services import CALL_PARAMETER_CONTRACTS
 
 _LET_CALL_CONTRACTS: dict[str, tuple[set[str], set[str]]] = {
     "AllocContainer": (
         set(),
         {"kind", "spec", "carrier_kind", "carrier_id", "carrier_position", "capacity", "open", "label", "barcode", "load"},
     ),
-    "markers": ({"items"}, {"items"}),
-    "stream": ({"sample", "unit"}, {"sample", "unit", "panel"}),
-    "data_schema": ({"label", "fields"}, {"label", "fields"}),
     "data_ref": ({"kind"}, {"kind", "subject_ref", "context_ref", "schema_ref"}),
-    "data_group_ref": ({"kind"}, {"kind"}),
     "sep": ({"sample", "program"}, {"sample", "program", "component_fates", "transitions"}),
     "frac": ({"sample", "program"}, {"sample", "program", "component_fates"}),
 }
@@ -98,6 +95,9 @@ def call_contract_for_name(
     *,
     operations: Mapping[str, OperationSpec],
 ) -> tuple[frozenset[str] | set[str] | None, frozenset[str] | set[str] | None]:
+    contract = CALL_PARAMETER_CONTRACTS.get(name)
+    if contract is not None and contract.parameters is not None:
+        return contract.required_parameters, frozenset(contract.parameters)
     local = _LET_CALL_CONTRACTS.get(name)
     if local is not None:
         return local

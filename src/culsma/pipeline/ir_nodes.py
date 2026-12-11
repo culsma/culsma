@@ -155,6 +155,7 @@ class IRLet:
     name: str
     value: IRExpr | None = None
     span: Span | None = None
+    protocol_inputs: dict | None = None
 
 
 @dataclass(frozen=True)

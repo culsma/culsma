@@ -9,6 +9,7 @@ from culsma.pipeline.entrypoints import EntryResolution, resolve_entry
 from culsma.pipeline.analysis import CompileAnalysis
 from culsma.pipeline.ir_nodes import IRProgram, IRProtocol, IRScriptEntry
 from culsma.pipeline.plan_nodes import PlanProgram, ProtocolPlan
+from culsma.pipeline.protocol_inputs import ProtocolInputInference, protocol_input_steps
 from culsma.pipeline.scope import ScopeAnalyzer, ScopeQueryService
 
 from .content_enums import validate_bound_content_plan
@@ -182,7 +183,9 @@ def lower_protocol_entry_to_plan(
         step_id_prefix="",
         call_path=[],
     )
-    ordered_steps = statement_lowerer.lower_list(protocol.statements, ctx)
+    contract = ProtocolInputInference([p.name for p in protocol.params], protocols_by_name).infer(protocol)
+    ordered_steps = protocol_input_steps(contract, ctx, protocol.id, protocol.span)
+    ordered_steps += statement_lowerer.lower_list(protocol.statements, ctx)
     return ProtocolPlan(
         protocol_id=protocol.id,
         protocol_name=protocol.name,

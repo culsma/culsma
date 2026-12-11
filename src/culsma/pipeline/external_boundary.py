@@ -130,7 +130,12 @@ class ExternalParameterNormalizer:
     def normalize_arguments(self, operation: str, arguments: dict, *, runtime: bool = False) -> dict:
         result = {}
         resolved_values = {}
+        call_contract = self.call_contracts.get(operation)
+        parameters = (call_contract.parameters or {}) if call_contract is not None else {}
         for name, value in arguments.items():
+            if value is None and name in parameters and parameters[name].nullable:
+                result[name] = resolved_values[name] = None
+                continue
             contract = self.contracts.get((operation, name))
             if isinstance(contract, RecordParameterContract):
                 result[name] = self.normalize_record(value, contract, runtime=runtime)
@@ -149,7 +154,6 @@ class ExternalParameterNormalizer:
                     result[name] = self.codec.encode(member)
             else:
                 result[name] = self.normalize_tree(value, runtime=runtime)
-        call_contract = self.call_contracts.get(operation)
         if call_contract is not None:
             # Non-enum quantities can participate in dependent rules after binding.
             # Keep symbolic plan expressions deferred, but reject unresolved

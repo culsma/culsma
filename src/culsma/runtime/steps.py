@@ -23,6 +23,8 @@ from culsma.runtime.separation_scope import expire_session_scopes
 from culsma.runtime.material.separation_scope import scopes
 from culsma.runtime.material.snapshot import copy_material_snapshot
 from culsma.pipeline.external_boundary import RuntimeParameterError
+from culsma.runtime.protocol_inputs import ProtocolInputChecker
+from culsma.pipeline.parameter_validation import ParameterValidationError
 
 
 @dataclass
@@ -133,13 +135,21 @@ class LocalStateStepHandler(BaseRuntimeStepHandler):
     def execute_current_step(self, step: PlanStep, session: RuntimeSession, state: RuntimeStepState) -> bool:
         try:
             return self.dispatch_local_step(step, session, state)
-        except RuntimeParameterError as error:
+        except (RuntimeParameterError, ParameterValidationError) as error:
             session.record_failed(step, reason="external_parameter_invalid", diagnostic=Diagnostic(
-                code="RT_EXTERNAL_ENUM_INVALID", message=str(error), span=step.span, node_id=step.step_id))
+                code="RT_PARAMETER_INVALID" if isinstance(error, ParameterValidationError) else "RT_EXTERNAL_ENUM_INVALID", message=str(error), span=step.span, node_id=step.step_id))
             state.recorded = True
             return session.fail_fast
 
     def dispatch_local_step(self, step: PlanStep, session: RuntimeSession, state: RuntimeStepState) -> bool:
+        if step.op == 'check_protocol_inputs':
+            diagnostics = ProtocolInputChecker().diagnostics(step, session.value_resolver, session.state)
+            if diagnostics:
+                session.record_failed(step, reason='protocol_input_invalid', diagnostic=diagnostics[0])
+                state.recorded = True
+                return session.fail_fast
+            state.driver_code = 'PROTOCOL_INPUTS_VALID'
+            return False
         if step.op == "assign_local":
             value = step.args.get('value')
             if isinstance(value, dict) and value.get('kind') == 'PlateDefinition':
@@ -336,8 +346,8 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             state.recorded = True
             return None
         except (TypeError, ValueError) as error:
-            session.record_failed(step, reason="external_enum_invalid", diagnostic=Diagnostic(
-                code="RT_EXTERNAL_ENUM_INVALID", message=str(error), span=step.span, node_id=step.step_id))
+            session.record_failed(step, reason="parameter_invalid" if isinstance(error, ParameterValidationError) else "external_enum_invalid", diagnostic=Diagnostic(
+                code="RT_PARAMETER_INVALID" if isinstance(error, ParameterValidationError) else "RT_EXTERNAL_ENUM_INVALID", message=str(error), span=step.span, node_id=step.step_id))
             state.recorded = True
             return None
         try:
@@ -467,8 +477,8 @@ class InternalMaterialStepHandler(BaseRuntimeStepHandler):
             state.recorded = True
             return session.fail_fast
         except (TypeError, ValueError) as error:
-            session.record_failed(step, reason="external_enum_invalid", diagnostic=Diagnostic(
-                code="RT_EXTERNAL_ENUM_INVALID", message=str(error), span=step.span, node_id=step.step_id))
+            session.record_failed(step, reason="parameter_invalid" if isinstance(error, ParameterValidationError) else "external_enum_invalid", diagnostic=Diagnostic(
+                code="RT_PARAMETER_INVALID" if isinstance(error, ParameterValidationError) else "RT_EXTERNAL_ENUM_INVALID", message=str(error), span=step.span, node_id=step.step_id))
             state.recorded = True
             return session.fail_fast
         state.resolved_step = runtime_step
@@ -695,7 +705,7 @@ class RuntimeStepDispatcher:
             return self.group_handler.handle(step, session)
         if step.op in {"control_break", "control_continue"}:
             return self.control_handler.handle(step, session)
-        if step.op in {"assign_local", "assign_member", "append"}:
+        if step.op in {"assign_local", "assign_member", "append", "check_protocol_inputs"}:
             return self.local_state_handler.handle(step, session)
         if step.op == "repeat_bind":
             return self.repeat_handler.handle(step, session)

@@ -20,6 +20,7 @@ from culsma.pipeline.plan_nodes import PlanStep
 from .context import PlanLoweringContext
 from .gates import merge_gate
 from .serialization import DEFAULT_PLAN_EXPRESSION_SERIALIZER, PlanExpressionSerializer
+from culsma.pipeline.protocol_inputs import ProtocolInputInference, protocol_input_steps
 
 
 class PlanReferenceResolver:
@@ -200,7 +201,9 @@ class PlanReferenceResolver:
             step_id_prefix=f"{ref_stmt_id}::",
             call_path=call_path or [ref_stmt_id],
         )
-        return ctx.statement_lowerer.lower_list(ref_protocol.statements, child_ctx)
+        contract = ProtocolInputInference([p.name for p in ref_protocol.params], ctx.protocols_by_name).infer(ref_protocol)
+        checks = protocol_input_steps(contract, child_ctx, f'{ref_stmt_id}::call', span)
+        return checks + ctx.statement_lowerer.lower_list(ref_protocol.statements, child_ctx)
 
 
 DEFAULT_PLAN_REFERENCE_RESOLVER = PlanReferenceResolver()

@@ -1,5 +1,5 @@
 """Persist runtime-local data references without leaking Python enum objects."""
-from culsma.domains.data import DATA_KINDS, DataKind, DataKindBase
+from culsma.language.data.contracts import DATA_KINDS, DataKind, DataKindBase
 
 
 class DataReferenceBuilder:

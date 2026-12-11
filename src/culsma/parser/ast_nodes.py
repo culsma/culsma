@@ -88,6 +88,7 @@ class LetStatement:
     name: str
     value: Expression
     span: Span | None = None
+    protocol_inputs: dict | None = None
 
 
 @dataclass
