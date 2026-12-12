@@ -23,7 +23,7 @@ from culsma.runtime.material.component_entries import (
 from culsma.runtime.material.ledger import refresh_container_aggregates
 from culsma.runtime.material.partition import (
     apply_legacy_partition_material,
-    component_partition_ratios,
+    resolve_declared_allocations,
     legacy_separation_cell_material_state,
 )
 from culsma.runtime.material.scientific_model_adapter import (
@@ -472,6 +472,9 @@ def apply_separation_material(
         return SeparationApplicationResult(record={}, failure=MaterialEffectFailure(
             code="MAT_SOLUTION_OPERATION_UNSUPPORTED",
             message="Solution separation requires a declared magnetic bead phase and magnetic program"))
+    author_fates = resolve_declared_allocations(source, explicit_fates)
+    if isinstance(author_fates, MaterialEffectFailure):
+        return SeparationApplicationResult(record={}, failure=author_fates)
     if program_kind not in SCIENTIFIC_MODEL_SEPARATION_PROGRAMS:
         return SeparationApplicationResult(
             record=apply_legacy_partition_material(
@@ -480,7 +483,7 @@ def apply_separation_material(
                 slot0=slot0,
                 slot1=slot1,
                 program=program,
-                explicit_fates=explicit_fates,
+                explicit_fates=author_fates,
             )
         )
 
@@ -511,7 +514,6 @@ def apply_separation_material(
     source_quantities = (
         source_quantities if isinstance(source_quantities, dict) else {}
     )
-    author_fates = explicit_fates or {}
     source_entries = normalize_component_entries(
         source,
         state=state,
@@ -523,15 +525,6 @@ def apply_separation_material(
         content_ref = str(entry.get("content_ref"))
         amount = None if is_unknown(entry.get("quantity")) else float(entry.get("amount", 0.0))
         explicit_fate = author_fates.get(content_ref)
-        if explicit_fate is None:
-            legacy_ratios = component_partition_ratios(source, content_ref)
-            if legacy_ratios is not None:
-                explicit_fate = ExplicitContentFate(
-                    component_id=content_ref,
-                    ratios=legacy_ratios,
-                    declared_slots=("0", "1"),
-                    source="source_metadata_override",
-                )
         physical_state = ContentPhysicalState(
             association=str(entry.get("relation", "free")),
             accessibility=(
@@ -587,7 +580,7 @@ def apply_separation_material(
             failure=failure,
         )
 
-    resolution = material_effect_adapter.resolve(
+    resolution = material_effect_adapter.resolve_separation(
         state=state,
         source=source,
         source_quantities=source_quantities,

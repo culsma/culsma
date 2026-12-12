@@ -16,6 +16,7 @@ from ..contracts import ProviderProvenance, freeze_mapping
 MATERIAL_SEPARATION_FATE = "material.separation_fate"
 MATERIAL_STATE_TRANSITION = "material.state_transition"
 MATERIAL_CONTRACT_VERSION = "2.0"
+MAGNETIC_OPERATIONS = frozenset({"magnetic", "magnetic_program"})
 
 
 class MaterialRelation(StrEnum):
@@ -138,6 +139,21 @@ class ComponentSnapshot:
     @property
     def classification(self) -> ContentClassification | None:
         return parse_content_classification(self.canonical_kind, self.canonical_type)
+
+
+@dataclass(frozen=True)
+class SeparationAllocation:
+    """One source entry's allocation, including actual presence after projection."""
+
+    entry_id: str
+    fractions: tuple[float, float]
+    declared: bool
+    magnetic_support: bool
+    presence_by_role: Mapping[str, bool]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fractions", tuple(self.fractions))
+        object.__setattr__(self, "presence_by_role", MappingProxyType(dict(self.presence_by_role)))
 
 
 @dataclass(frozen=True)

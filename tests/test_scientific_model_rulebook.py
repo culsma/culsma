@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from culsma.scientific_model import ModelRequest, ModelStatus, create_default_scientific_model_resolver
@@ -9,8 +11,12 @@ from culsma.scientific_model.material import (
     MATERIAL_STATE_TRANSITION,
     AssociationTarget,
     AssociationTargetKind,
+    CalculationGroup,
     ComponentSnapshot,
     MaterialModelPayload,
+    MaterialRelation,
+    MaterialStateMachine,
+    SeparationAllocation,
     OperationSnapshot,
     OutputRoleSnapshot,
     QuantitySnapshot,
@@ -18,6 +24,8 @@ from culsma.scientific_model.material import (
     SeparationDecision,
     StateTransitionDecision,
 )
+from culsma.scientific_model.material.state_machine import RULES, TransitionConditions, TransitionEvent, context_association_target
+from culsma.scientific_model.material.rulebook import resolve_relationship_transition_rule
 
 
 def _component(
@@ -685,6 +693,15 @@ def test_table_3_rejects_surface_move_without_a_release_fact() -> None:
     assert result.diagnostics[0].code == "MATERIAL_RULEBOOK_UNRESOLVED"
 
 
+def test_transition_context_selects_the_entry_and_preserves_defaults():
+    target = AssociationTarget(AssociationTargetKind.COMPONENT_ENTRY, "B")
+    context = {"association_target": {"A": target}, "binding_preserved": {"A": True}}
+    assert context_association_target(context, "A") == target
+    assert context_association_target(context, "C") is None
+    assert TransitionConditions.from_context(context, "A") == TransitionConditions(binding_preserved=True)
+    assert TransitionConditions.from_context(context, "C") == TransitionConditions()
+
+
 def test_table_3_disrupt_retires_intact_cell_count() -> None:
     component = _component(
         entry_id="CELLS:0",
@@ -715,3 +732,78 @@ def test_table_3_disrupt_retires_intact_cell_count() -> None:
     assert transition.next_relation == "disrupted"
     assert transition.next_label == "lysate_material"
     assert transition.retire_quantity is True
+
+
+@pytest.mark.parametrize("change,expected_rule,expected_relation", [
+    ("complete", "T_MAGNETIC_RELEASE", "free"),
+    ("magnetic", "T_MAGNETIC_RELEASE", "free"),
+    ("coallocated", "T_PRESERVE_BEAD_BOUND", "bead_bound"),
+    ("implicit_subject", None, None),
+    ("implicit_support", None, None),
+    ("no_bound", None, None),
+    ("not_magnetic", None, None),
+    ("other_program", None, None),
+    ("missing_presence", None, None),
+    ("missing_support", None, None),
+])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_magnetic_release_rule_and_registered_provider(change, expected_rule, expected_relation, unknown):
+    program = {"other_program": "filtration_program", "magnetic": "magnetic"}.get(change, "magnetic_program")
+    presence = {"bound": change != "no_bound"}
+    if change != "missing_presence":
+        presence["flowthrough"] = change == "coallocated"
+    allocation = SeparationAllocation("DNA", (0.6, 0.4), change != "implicit_subject", False,
+                                      {"bound": True, "flowthrough": True})
+    support = SeparationAllocation(
+        "BEADS", (0.5, 0.5) if change == "coallocated" else (1.0, 0.0),
+        change != "implicit_support", change != "not_magnetic", presence,
+    ) if change != "missing_support" else None
+    facts = {"allocation": allocation, "original_support": support}
+    event = TransitionEvent(
+        CalculationGroup.CONTEXT_DEPENDENT_TARGET, MaterialRelation.BEAD_BOUND,
+        "separate", "flowthrough", program, TransitionConditions(),
+        allocation=allocation, original_support=support,
+    )
+    assert event.matches_magnetic_release() == (expected_relation == "free")
+    assert event.matches_binding_preservation() == (expected_relation == "bead_bound")
+    match = MaterialStateMachine.match_rule(event)
+    assert [rule.rule_id for rule in RULES if rule.matches(event)] == ([expected_rule] if expected_rule else [])
+    assert match == resolve_relationship_transition_rule(
+        group=event.group, current_relation=event.current_relation, effect_kind=event.effect_kind,
+        output_role=event.output_role, program_kind=program, **facts,
+    )
+    assert (match.rule_id if match else None) == expected_rule
+    assert (match.next_relation if match else None) == expected_relation
+    quantity = QuantitySnapshot(None, 'mg', {'origin': 0.4}) if unknown else QuantitySnapshot(0.4, 'mg')
+    target = AssociationTarget(AssociationTargetKind.COMPONENT_ENTRY, 'BEADS')
+    component = ComponentSnapshot(
+        entry_id='DNA:1', content_ref='DNA', canonical_kind='bio_molecule_or_virus',
+        canonical_type='dna', quantity=quantity,
+        relationship=RelationshipSnapshot(relation='bead_bound', association_target=target),
+    )
+    payload = MaterialModelPayload(
+        operation=OperationSnapshot(program_kind=program, effect_kind='separate',
+            output_roles=(OutputRoleSnapshot('1', 'flowthrough'),)),
+        components=(component,), context=facts,
+    )
+    if change == "complete":
+        wrong_support = replace(support, entry_id="OTHER")
+        incomplete = replace(payload, context={**facts, "original_support": wrong_support})
+        assert MaterialStateMachine.resolve_transition(component, incomplete) is None
+        assert MaterialStateMachine.resolve_transition(component, replace(payload, context={"original_support": support})) is None
+        with pytest.raises(TypeError):
+            support.presence_by_role["flowthrough"] = True
+    direct = MaterialStateMachine.resolve_transition(component, payload)
+    assert (direct.next_relation if direct else None) == expected_relation
+    assert MaterialStateMachine.resolve_association_target({}, component, MaterialRelation.FREE) is None
+    assert MaterialStateMachine.resolve_association_target({}, component, MaterialRelation.BEAD_BOUND) == target
+    result = create_default_scientific_model_resolver().resolve(_request(MATERIAL_STATE_TRANSITION, payload))
+    if expected_relation is None:
+        assert result.status is not ModelStatus.RESOLVED
+    else:
+        assert result.status is ModelStatus.RESOLVED
+        decision = result.proposal.transitions[0]
+        assert decision.next_relation == expected_relation
+        assert decision.next_association_target == (None if expected_relation == 'free' else target)
+        assert not decision.retire_quantity
+        assert decision.replacement_quantity is None

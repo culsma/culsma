@@ -270,11 +270,21 @@ def test_runtime_applies_each_container_associated_target_relation(
     assert retained[0]["relationship_source"] == "author_transition"
 
 
-def test_runtime_releases_bead_bound_target_into_flowthrough() -> None:
+@pytest.mark.parametrize("bead_amount", ["10mg", "unknown(dimension = mass)"])
+@pytest.mark.parametrize("target_amount", ["1ug", "unknown(dimension = mass)"])
+@pytest.mark.parametrize("release_fraction", [0.4, 1.0])
+@pytest.mark.parametrize("explicit_release", [False, True])
+def test_runtime_releases_bead_bound_target_into_flowthrough(
+    bead_amount: str, target_amount: str, release_fraction: float, explicit_release: bool,
+) -> None:
     source = '''protocol T {
   let source = tube(
     label = "IP beads",
     load = [
+      content(kind = formulation, type = buffer, code = "INPUT"):100uL
+    ]
+  );
+  source.materials.replace({source.materials[0]: [
       content(
         kind = particulate,
         type = beads,
@@ -291,8 +301,7 @@ def test_runtime_releases_bead_bound_target_into_flowthrough() -> None:
         type = buffer,
         code = "LYSATE_BUFFER"
       ):100uL
-    ]
-  );
+  ]});
   let captured = sep(
     sample = source,
     program = magnetic_program(duration = 2min),
@@ -310,16 +319,22 @@ def test_runtime_releases_bead_bound_target_into_flowthrough() -> None:
       PROTEIN_G_MAGNETIC_BEADS: { bound: 100%, flowthrough: 0% },
       GFP_TARGET_PROTEIN: { bound: 0%, flowthrough: 100% }
     },
-    transitions = [
-      transition(
-        subject = bead_fraction.materials[1],
-        output = MagneticProgramOutput.FLOWTHROUGH,
-        to = MaterialRelation.FREE
-      )
-    ]
+    transitions = RELEASE_TRANSITIONS
   );
 }'''
 
+    source = source.replace("):10mg,", f"):{bead_amount},")
+    source = source.replace("):1ug,", f"):{target_amount},")
+    source = source.replace(
+        "GFP_TARGET_PROTEIN: { bound: 0%, flowthrough: 100% }",
+        f"GFP_TARGET_PROTEIN: {{ bound: {1-release_fraction}, flowthrough: {release_fraction} }}",
+    )
+    transition = '''[transition(
+      subject = bead_fraction.materials[1],
+      output = MagneticProgramOutput.FLOWTHROUGH,
+      to = MaterialRelation.FREE
+    )]'''
+    source = source.replace("RELEASE_TRANSITIONS", transition if explicit_release else "[]")
     result = run(plan=_plan(source), driver=StubDriver())
 
     assert result.ok, [diagnostic.to_dict() for diagnostic in result.diagnostics]
@@ -331,16 +346,28 @@ def test_runtime_releases_bead_bound_target_into_flowthrough() -> None:
         for entry in released_entries
         if entry["content_ref"] == "GFP_TARGET_PROTEIN"
     )
-    assert target["amount"] == 0.001
-    assert target["quantity"] == {
-        "dimension": "mass",
-        "unit": "mg",
-        "value": 0.001,
-    }
+    if target_amount.startswith("unknown"):
+        assert target["amount"] is None
+        assert sum(target["quantity"]["shares"].values()) == pytest.approx(release_fraction)
+    else:
+        assert target["amount"] == pytest.approx(0.001 * release_fraction)
+        assert target["quantity"]["value"] == pytest.approx(0.001 * release_fraction)
     assert target["relation"] == "free"
     assert target["associated_with"] is None
     assert target["association_target_kind"] is None
-    assert target["relationship_source"] == "author_transition"
+    assert target["relationship_source"] == ("author_transition" if explicit_release else "scientific_model")
+    retained_id = material_state["indexed_bindings"]["released"]["0"]
+    retained_entries = material_state["containers"][retained_id]["component_entries"]
+    retained = next((entry for entry in retained_entries if entry["content_ref"] == "GFP_TARGET_PROTEIN"), None)
+    if release_fraction == 1:
+        assert retained is None or retained["amount"] == 0
+        return
+    assert retained["relation"] == "bead_bound"
+    assert retained["associated_with"] == "PROTEIN_G_MAGNETIC_BEADS"
+    if target_amount.startswith("unknown"):
+        assert sum(retained["quantity"]["shares"].values()) == pytest.approx(1-release_fraction)
+    else:
+        assert retained["amount"] == pytest.approx(0.001 * (1-release_fraction))
 
 
 @pytest.mark.parametrize(

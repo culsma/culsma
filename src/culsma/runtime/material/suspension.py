@@ -8,6 +8,7 @@ from typing import Any
 
 from culsma.common.diagnostics import Diagnostic
 from culsma.pipeline.plan_nodes import PlanStep
+from culsma.scientific_model.material import MaterialStateMachine
 from culsma.runtime.material.args import arg_string
 from culsma.runtime.material.diagnostics import diagnostic_result
 from culsma.runtime.material.component_entries import (
@@ -305,7 +306,13 @@ def refresh_cell_suspension_relationship_record(
             ),
         },
     }
-    relationships.append(relationship)
+    # project_scientific_relationships places model associations after the other
+    # relationships. Keep the same order when the dispersion view refreshes last.
+    position = next((
+        i for i, item in enumerate(relationships)
+        if isinstance(item, dict) and item.get("subtype") == "scientific_model_relation"
+    ), len(relationships))
+    relationships.insert(position, relationship)
     return relationship
 
 
@@ -576,14 +583,15 @@ def update_separation_dispersion(
         if (dispersion is None and entry.get("relationship_source") == "scientific_model"
                 and entry.get("label") == "pellet_output"):
             dispersion = "pellet"
-        if entry.get("relation") == "pellet" and dispersion == "pellet":
+        decision = MaterialStateMachine.resolve_dispersion(entry.get("relation"), dispersion, mixed=mixed)
+        if decision is None:
+            continue
+        if entry.get("relation") != decision.next_relation:
             entry = transition_entry_for_move(
-                entry, destination_id=None, next_relation="free", next_label=None,
+                entry, destination_id=None, next_relation=decision.next_relation.value, next_label=decision.next_label,
                 next_association_target=None, provenance=None, scientific_decision=False,
             )
             entries[index] = entry
-        elif not (mixed and dispersion == "unconfirmed" and entry.get("relation") == "free"):
-            continue
         if mixed:
             entry.pop("separation_dispersion", None)
         else:

@@ -17,7 +17,16 @@ from culsma.pipeline.program_registry import (
     get_program_outputs,
 )
 from culsma.domains.separation import FiltrationDrive, FiltrationDriveBase, MEMBRANES, MembraneType
-from culsma.runtime.material.args import arg_string, call_arg_string, call_arg_value
+from culsma.scientific_model import ModelRequest, ProviderProvenance
+from culsma.scientific_model.material import (
+    MATERIAL_CONTRACT_VERSION, MATERIAL_SEPARATION_FATE,
+    ComponentSnapshot, MaterialEffectCoordinator, MaterialModelPayload,
+    OperationSnapshot, OutputRoleSnapshot, SeparationAllocation, SeparationDecision,
+)
+
+from .args import arg_string, call_arg_string, call_arg_value
+from .component_entries import component_entry_has_quantity, scale_component_entry
+from .result import MaterialEffectFailure
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,9 @@ class SeparationOperationContract:
         aspiration = (drive is FiltrationDrive.ASPIRATION if isinstance(drive, FiltrationDriveBase)
                       else _normalized_token(arg_string(drive)) == "aspiration")
         return membrane is not None and MEMBRANES.decode(membrane) is MembraneType.CONTAINER_SURFACE and aspiration
+
+    def preserves_surface(self, output_part_id: str) -> bool:
+        return self.preserved_association_slots.get("container_surface") == output_part_id
 
     @property
     def slot_contract(self) -> dict[str, str]:
@@ -492,3 +504,148 @@ def _normalized_token(value: Any) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     return value.strip().lower()
+
+
+@dataclass(frozen=True)
+class RuntimePartitionComponent:
+    component_id: str
+    amount: float | None
+    explicit_fate: ExplicitContentFate | None
+    physical_state: ContentPhysicalState
+    content_ref: str | None = None
+    quantity: dict[str, Any] | None = None
+    associated_with: str | None = None
+    association_target_kind: str | None = None
+    preservation: str | None = None
+    label: str | None = None
+
+    @property
+    def entry_id(self) -> str:
+        return self.component_id
+
+    def has_output_quantity(self, fraction: float) -> bool:
+        """Use Runtime's projection and presence rules for this output portion."""
+        portion = scale_component_entry(
+            {"amount": self.amount, "quantity": self.quantity}, fraction,
+        )
+        return component_entry_has_quantity(portion)
+
+    def attributes(self, state: dict[str, Any]) -> dict[str, Any]:
+        registry = state.get("content_registry")
+        content = registry.get(self.content_ref or self.entry_id) if isinstance(registry, dict) else None
+        attrs = content.get("content_attrs") if isinstance(content, dict) else None
+        return attrs if isinstance(attrs, dict) else {}
+
+    def is_magnetic_support(self, state: dict[str, Any]) -> bool:
+        attrs = self.attributes(state)
+        return attrs.get("is_magnetic_support") is True or attrs.get("bead_property") == "magnetic"
+
+
+@dataclass(frozen=True)
+class ResolvedFate:
+    allocation: SeparationAllocation
+    source: str
+    provenance: ProviderProvenance | None
+
+
+@dataclass(frozen=True)
+class SeparationFateResolver:
+    """Combine declared shares and Table 2 results before any transition is evaluated."""
+
+    coordinator: MaterialEffectCoordinator
+
+    def resolve_allocations(
+        self, *, state: dict[str, Any], components: dict[str, RuntimePartitionComponent],
+        snapshots: dict[str, ComponentSnapshot], operation: SeparationOperationContract,
+        request_id: str,
+    ) -> dict[str, ResolvedFate] | MaterialEffectFailure:
+        fractions: dict[str, tuple[float, float]] = {}
+        sources: dict[str, str] = {}
+        pending = []
+        provenance = None
+        for key, component in components.items():
+            if not component_entry_has_quantity({"amount": component.amount, "quantity": component.quantity}):
+                fractions[key], sources[key] = (1.0, 0.0), "zero_quantity_noop"
+            elif component.explicit_fate is not None:
+                fractions[key] = component.explicit_fate.ratios
+                sources[key] = component.explicit_fate.source
+            elif operation.effect_kind != "separation_fate":
+                fractions[key], sources[key] = (1.0, 0.0), "state_transition_operation_shape"
+            else:
+                pending.append(snapshots[key])
+
+        if pending:
+            request = self.build_request(
+                state=state, components=components, pending=tuple(pending),
+                operation=operation, request_id=request_id,
+            )
+            result = self.coordinator.resolve(request)
+            failure = MaterialEffectFailure.from_coordination(result, capability=request.capability)
+            if failure is not None:
+                return failure
+            if not isinstance(result.decision, SeparationDecision):
+                return MaterialEffectFailure(
+                    "MAT_SCIENTIFIC_MODEL_REJECTED", "Separation capability did not return SeparationDecision",
+                )
+            provenance = result.provenance
+            first, second = operation.outputs
+            for fate in result.decision.component_fates:
+                fractions[fate.component_entry_id] = (
+                    float(fate.fractions[first.part_id]), float(fate.fractions[second.part_id]),
+                )
+
+        resolved = {}
+        for key, component in components.items():
+            if key not in fractions:
+                return MaterialEffectFailure(
+                    "MAT_SCIENTIFIC_MODEL_REJECTED", f"No separation fate was produced for component '{key}'",
+                )
+            allocation = SeparationAllocation(
+                entry_id=key, fractions=fractions[key], declared=component.explicit_fate is not None,
+                magnetic_support=component.is_magnetic_support(state),
+                presence_by_role={
+                    output.semantic_role: fraction > 0 and component.has_output_quantity(fraction)
+                    for output, fraction in zip(operation.outputs, fractions[key], strict=True)
+                },
+            )
+            resolved[key] = ResolvedFate(
+                allocation, sources.get(key, "scientific_model_provider"),
+                None if key in sources else provenance,
+            )
+        return resolved
+
+    @staticmethod
+    def build_request(
+        *, state: dict[str, Any], components: dict[str, RuntimePartitionComponent],
+        pending: tuple[ComponentSnapshot, ...], operation: SeparationOperationContract,
+        request_id: str,
+    ) -> ModelRequest:
+        return ModelRequest(
+            request_id=f"{request_id}:separation_fate",
+            capability=MATERIAL_SEPARATION_FATE,
+            contract_version=MATERIAL_CONTRACT_VERSION,
+            payload=MaterialModelPayload(
+                operation=OperationSnapshot(
+                    program_kind=operation.program_kind, effect_kind="separation_fate",
+                    output_roles=tuple(OutputRoleSnapshot(o.part_id, o.semantic_role) for o in operation.outputs),
+                    program_args=operation.program_args,
+                ),
+                components=pending,
+                context={
+                    "filter_medium": "membrane" in operation.preserved_association_slots,
+                    "gel_bath": operation.gel_bath,
+                    "free_phase_passes": {c.entry_id: operation.free_phase_passes for c in pending},
+                    "filter_retains": {
+                        c.entry_id: components[c.entry_id].attributes(state).get("filter_retains") is True
+                        for c in pending
+                    },
+                    "is_magnetic_support": {
+                        c.entry_id: components[c.entry_id].is_magnetic_support(state) for c in pending
+                    },
+                    "surface_preserved": {
+                        c.entry_id: operation.preserves_surface("1") and c.relationship.relation == "container_surface"
+                        for c in pending
+                    },
+                },
+            ),
+        )

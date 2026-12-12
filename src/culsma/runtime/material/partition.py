@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from math import isfinite
 from typing import Any
 
 from culsma.pipeline.compat.content_taxonomy import normalize_content_classification
@@ -15,7 +16,9 @@ from culsma.pipeline.content_vocab import (
 )
 from culsma.pipeline.program_registry import SepProgramOutput, get_program_outputs
 from culsma.runtime.material.ledger import refresh_container_aggregates, set_container_material
+from culsma.runtime.material.result import MaterialEffectFailure
 from culsma.runtime.material.separation_fate import (
+    parse_explicit_content_fates,
     ExplicitContentFate,
     resolve_content_fate,
     resolve_content_physical_state,
@@ -54,33 +57,54 @@ def parse_partition_class(value: str) -> PartitionClass:
         return PartitionClass.UNKNOWN
 
 
-def component_partition_ratios(
-    container: dict[str, Any],
-    component_id: str,
-) -> tuple[float, float] | None:
-    metadata = container.get("metadata")
-    if not isinstance(metadata, dict):
-        return None
-    overrides = metadata.get("component_partition_ratios")
+def resolve_declared_allocations(
+    source: dict[str, Any], explicit: dict[str, ExplicitContentFate] | None,
+) -> dict[str, ExplicitContentFate] | MaterialEffectFailure:
+    """Normalize legacy weights once, with per-content precedence for component_fates."""
+    declared = explicit or {}
+    metadata = source.get("metadata")
+    if not isinstance(metadata, dict) or "component_partition_ratios" not in metadata:
+        return declared
+    overrides = metadata["component_partition_ratios"]
     if not isinstance(overrides, dict):
-        return None
-    raw = overrides.get(component_id)
-    if isinstance(raw, dict):
-        ratio0 = raw.get("0", raw.get(0))
-        ratio1 = raw.get("1", raw.get(1))
-    elif isinstance(raw, (list, tuple)) and len(raw) == 2:
-        ratio0, ratio1 = raw
-    else:
-        return None
-    try:
-        ratio0_f = float(ratio0)
-        ratio1_f = float(ratio1)
-    except (TypeError, ValueError):
-        return None
-    total = ratio0_f + ratio1_f
-    if ratio0_f < 0.0 or ratio1_f < 0.0 or total <= 0.0:
-        return None
-    return ratio0_f / total, ratio1_f / total
+        return MaterialEffectFailure(
+            "MAT_SEPARATION_FATE_RULE_SHAPE_INVALID", "metadata.component_partition_ratios must be a record",
+        )
+    normalized = {}
+    for key, raw in overrides.items():
+        if key in declared:
+            continue
+        if isinstance(raw, dict) and len(raw) == 2 and {str(k) for k in raw} == {"0", "1"}:
+            raw = (raw.get("0", raw.get(0)), raw.get("1", raw.get(1)))
+        if not isinstance(raw, (tuple, list)) or len(raw) != 2:
+            return MaterialEffectFailure(
+                "MAT_SEPARATION_FATE_RULE_SHAPE_INVALID", f"Legacy allocation for '{key}' requires slots 0 and 1",
+            )
+        invalid = MaterialEffectFailure(
+            "MAT_SEPARATION_FATE_RULE_VALUE_INVALID",
+            f"Legacy weights for '{key}' must be finite and nonnegative with a positive finite sum",
+        )
+        if any(isinstance(v, bool) for v in raw):
+            return invalid
+        try:
+            first, second = map(float, raw)
+        except (ValueError, TypeError, OverflowError):
+            return invalid
+        total = first + second
+        if not isfinite(total) or total <= 0 or first < 0 or second < 0:
+            return invalid
+        normalized[key] = {"0": first / total, "1": second / total}
+
+    parsed, issues = parse_explicit_content_fates(
+        normalized, slot_contract={"0": "0", "1": "1"}, known_components=set(source.get("components", {})),
+    )
+    if issues:
+        return MaterialEffectFailure(issues[0].code, issues[0].message)
+    return {
+        **declared,
+        **{key: ExplicitContentFate(key, fate.ratios, fate.declared_slots, "source_metadata_override")
+           for key, fate in parsed.items()},
+    }
 
 
 _LIQUID_PARTITION_CLASSES = {
@@ -231,15 +255,6 @@ def apply_legacy_partition_material(
     for name, amount in list(source_components.items()):
         component_id = str(name)
         explicit_fate = author_fates.get(component_id)
-        if explicit_fate is None:
-            legacy_ratios = component_partition_ratios(source, component_id)
-            if legacy_ratios is not None:
-                explicit_fate = ExplicitContentFate(
-                    component_id=component_id,
-                    ratios=legacy_ratios,
-                    declared_slots=("0", "1"),
-                    source="source_metadata_override",
-                )
         amount_f = float(amount)
         partition_class = class_resolver.classify(state, source, component_id)
         physical_state = resolve_content_physical_state(

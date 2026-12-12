@@ -25,7 +25,7 @@ from culsma.runtime.material.component_entries import (
     component_entry_has_quantity,
     subtract_component_entries,
 )
-from culsma.runtime.material.diagnostics import diagnostic_result
+from culsma.runtime.material.diagnostics import diagnostic_result, partition_diagnostics
 from culsma.runtime.material.fractionation import (
     FractionationRequest, allocate_equal_fraction_parts, allocate_fraction_parts,
     resolve_fractionation_request,
@@ -393,7 +393,7 @@ class MaterialIndexedPartsStateManager:
             )
             if isinstance(transition, MaterialUpdateResult):
                 return transition
-            diagnostics = _partition_fallback_diagnostics(step, transition.partition)
+            diagnostics = partition_diagnostics(step, transition.partition)
             return MaterialUpdateResult(
                 material_state=working,
                 diagnostics=diagnostics,
@@ -456,7 +456,7 @@ class MaterialIndexedPartsStateManager:
             partition,
             effect=separation_result.effect,
         )
-        diagnostics = _partition_fallback_diagnostics(step, partition)
+        diagnostics = partition_diagnostics(step, partition)
         binding_events = bind_indexed_group(
             working,
             bind_name,
@@ -1501,33 +1501,6 @@ def refresh_scientific_model_relationships(
 
     if isinstance(output, dict):
         project_component_entries(output)
-
-
-def _partition_fallback_diagnostics(step: PlanStep, partition: dict[str, Any]) -> list[Diagnostic]:
-    fallback_components = partition.get("fallback_components")
-    if not isinstance(fallback_components, list):
-        return []
-    diagnostics: list[Diagnostic] = []
-    for entry in fallback_components:
-        if not isinstance(entry, dict):
-            continue
-        component = str(entry.get("component", "") or "<unknown>")
-        partition_class = str(entry.get("partition_class", "") or "unknown")
-        reason = str(entry.get("reason", "") or "fallback")
-        diagnostics.append(
-            Diagnostic(
-                code="MAT_CONTENT_PARTITION_FALLBACK",
-                message=(
-                    f"Component '{component}' used conservative 0.50/0.50 partition "
-                    f"for class '{partition_class}' ({reason}); provide explicit "
-                    "component_partition_ratios if this behavior is intended"
-                ),
-                span=step.span,
-                severity="warning",
-                node_id=step.step_id,
-            )
-        )
-    return diagnostics
 
 
 def _best_effort_component_ratio(source: dict[str, Any], *, moved_uL: float, moved_mg: float) -> float:

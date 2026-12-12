@@ -353,6 +353,10 @@
   "MAT-UNKNOWN-TRANSITION-01": [
     "tests/test_unknown_material_transitions.py"
   ],
+  "MAT-MAGNETIC-RELEASE-01": [
+    "tests/test_scientific_model_rulebook.py::test_magnetic_release_rule_and_registered_provider",
+    "tests/test_material_transition_integration.py::test_runtime_releases_bead_bound_target_into_flowthrough"
+  ],
   "SOURCE-INCLUDE-01": [
     "tests/test_parser.py::test_legacy_import_normalizes_to_source_include",
     "tests/test_parser.py::test_resolve_source_include_search_order",

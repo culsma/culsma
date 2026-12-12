@@ -9,7 +9,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from culsma.common.diagnostics import Diagnostic
 from culsma.pipeline.plan_nodes import PlanStep
 from culsma.runtime.material.contents_state import (
     MaterialIndexedPartsStateManager,
@@ -20,7 +19,7 @@ from culsma.runtime.material.contents_state import (
     moved_snapshot_from_explicit,
 )
 from culsma.runtime.material.args import arg_call, arg_quantity
-from culsma.runtime.material.diagnostics import diagnostic_result
+from culsma.runtime.material.diagnostics import diagnostic_result, partition_diagnostics
 from culsma.runtime.material.ledger import (
     check_capacity_guard,
     collect_unit_into_container,
@@ -463,7 +462,7 @@ def apply_source_partition_transfer(
             effect=separation_result.effect,
         ),
     )
-    diagnostics = _partition_fallback_diagnostics(step, partition)
+    diagnostics = partition_diagnostics(step, partition)
     selected_id = slot0_id if slot_key == "0" else slot1_id
     selected = container(state, selected_id)
     if selected is None:
@@ -660,33 +659,6 @@ def _source_partition_slot_key(value: Any) -> str | None:
         if unit is None and isinstance(raw, (int, float)) and float(raw).is_integer():
             return str(int(raw))
     return None
-
-
-def _partition_fallback_diagnostics(step: PlanStep, partition: dict[str, Any]) -> list[Diagnostic]:
-    fallback_components = partition.get("fallback_components")
-    if not isinstance(fallback_components, list):
-        return []
-    diagnostics: list[Diagnostic] = []
-    for entry in fallback_components:
-        if not isinstance(entry, dict):
-            continue
-        component = str(entry.get("component", "") or "<unknown>")
-        partition_class = str(entry.get("partition_class", "") or "unknown")
-        reason = str(entry.get("reason", "") or "fallback")
-        diagnostics.append(
-            Diagnostic(
-                code="MAT_CONTENT_PARTITION_FALLBACK",
-                message=(
-                    f"Component '{component}' used conservative 0.50/0.50 partition "
-                    f"for class '{partition_class}' ({reason}); provide explicit "
-                    "component_partition_ratios if this behavior is intended"
-                ),
-                span=step.span,
-                severity="warning",
-                node_id=step.step_id,
-            )
-        )
-    return diagnostics
 
 
 def apply_transfer_volume(

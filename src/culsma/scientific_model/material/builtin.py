@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..contracts import (
@@ -17,8 +16,6 @@ from .contracts import (
     MATERIAL_CONTRACT_VERSION,
     MATERIAL_SEPARATION_FATE,
     MATERIAL_STATE_TRANSITION,
-    AssociationTarget,
-    AssociationTargetKind,
     ComponentFate,
     MaterialModelPayload,
     RelationshipTransition,
@@ -26,14 +23,16 @@ from .contracts import (
     StateTransitionDecision,
 )
 from .classification import classify_component
-from .rulebook import resolve_relationship_transition_rule, resolve_separation_fate_rule
+from .rulebook import resolve_separation_fate_rule
+from .state_machine import MaterialStateMachine, context_predicate
 
 
 BUILTIN_MATERIAL_RULEBOOK_PROVIDER_ID = "culsma.builtin.material_rulebook"
 
+
 @dataclass(frozen=True)
 class BuiltinMaterialRulebookProvider:
-    provider_version: str = "1.1"
+    provider_version: str = "1.2"
 
     @property
     def descriptor(self) -> ProviderDescriptor:
@@ -160,92 +159,18 @@ class BuiltinMaterialRulebookProvider:
 
         transitions: list[RelationshipTransition] = []
         for component in payload.components:
-            classification = classify_component(component)
-            transition = resolve_relationship_transition_rule(
-                group=classification.group,
-                current_relation=component.relationship.relation,
-                effect_kind=payload.operation.effect_kind,
-                output_role=output_role,
-                declared=context_predicate(payload.context, "declared", component.entry_id),
-                cross_container=context_predicate(
-                    payload.context, "cross_container", component.entry_id
-                ),
-                release_declared=raw_release_declared,
-                disruption_target=context_predicate(
-                    payload.context, "disruption_target", component.entry_id
-                ),
-                target_remains_identifiable=context_predicate(
-                    payload.context, "target_remains_identifiable", component.entry_id
-                ),
-                precipitation_established=context_predicate(
-                    payload.context, "precipitation_established", component.entry_id
-                ),
-                binding_established=context_predicate(
-                    payload.context, "binding_established", component.entry_id
-                ),
-                field_retention_established=context_predicate(
-                    payload.context, "field_retention_established", component.entry_id
-                ),
-                binding_preserved=context_predicate(
-                    payload.context, "binding_preserved", component.entry_id
-                ),
-                membrane_preserved=context_predicate(
-                    payload.context, "membrane_preserved", component.entry_id
-                ),
-                cell_integrity_preserved=context_predicate(
-                    payload.context, "cell_integrity_preserved", component.entry_id
-                ),
-                field_preserved=context_predicate(
-                    payload.context, "field_preserved", component.entry_id
-                ),
-                surface_preserved=context_predicate(
-                    payload.context, "surface_preserved", component.entry_id
-                ),
-                label_has_persistent_relation=context_predicate(
-                    payload.context,
-                    "label_has_persistent_relation",
-                    component.entry_id,
-                    default=True,
-                ),
-                quantity_is_intact_cell_count=component.quantity.unit == "cells",
-            )
+            transition = MaterialStateMachine.resolve_transition(component, payload)
             if transition is None:
                 return self.unresolved(
                     provenance,
                     (
                         f"Table 3 cannot resolve component '{component.entry_id}' for "
                         f"effect '{payload.operation.effect_kind}', output '{output_role}', "
-                        f"group '{classification.group.value}', relation "
-                        f"'{component.relationship.relation}'"
+                        f"group '{classify_component(component).group.value}', relation "
+                        f"'{component.relationship.relation}' or its association target"
                     ),
                 )
-            next_association_target = resolve_transition_association_target(
-                payload.context,
-                component,
-                transition.next_relation.value,
-                output_part_id=payload.operation.output_roles[0].part_id,
-            )
-            if (
-                transition.next_relation.value != "free"
-                and next_association_target is None
-            ):
-                return self.unresolved(
-                    provenance,
-                    (
-                        f"Table 3 did not receive an association target for component "
-                        f"'{component.entry_id}' next relation "
-                        f"'{transition.next_relation.value}'"
-                    ),
-                )
-            transitions.append(
-                RelationshipTransition(
-                    component_entry_id=component.entry_id,
-                    next_relation=transition.next_relation,
-                    next_label=transition.next_label,
-                    next_association_target=next_association_target,
-                    retire_quantity=transition.retire_quantity,
-                )
-            )
+            transitions.append(transition)
 
         decision = StateTransitionDecision(
             transitions=tuple(transitions),
@@ -269,79 +194,3 @@ class BuiltinMaterialRulebookProvider:
                 ),
             ),
         )
-
-
-def context_predicate(
-    context: Mapping[str, object],
-    name: str,
-    component_entry_id: str,
-    *,
-    default: bool = False,
-) -> bool:
-    value = context.get(name, default)
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, Mapping):
-        component_value = value.get(component_entry_id, default)
-        return component_value if isinstance(component_value, bool) else default
-    return default
-
-
-def context_association_target(
-    context: Mapping[str, object],
-    component_entry_id: str,
-) -> AssociationTarget | None:
-    value = context.get("association_target")
-    if (
-        isinstance(value, Mapping)
-        and not {"kind", "id"}.issubset(value)
-    ):
-        value = value.get(component_entry_id)
-    if isinstance(value, AssociationTarget):
-        return value
-    if not isinstance(value, Mapping):
-        return None
-    raw_kind = value.get("kind")
-    raw_id = value.get("id")
-    try:
-        kind = AssociationTargetKind(str(raw_kind))
-    except ValueError:
-        return None
-    if not isinstance(raw_id, str) or not raw_id:
-        return None
-    return AssociationTarget(kind=kind, id=raw_id)
-
-
-def resolve_transition_association_target(
-    context: Mapping[str, object],
-    component: ComponentSnapshot,
-    next_relation: str,
-    *,
-    output_part_id: str | None = None,
-) -> AssociationTarget | None:
-    if next_relation == "free":
-        return None
-    contextual = context_association_target(context, component.entry_id)
-    if contextual is not None:
-        return contextual
-    current = component.relationship.association_target
-    if current is not None and component.relationship.relation == next_relation:
-        return current
-    associated_with = component.relationship.associated_with
-    if not isinstance(associated_with, str) or not associated_with:
-        if (
-            next_relation not in {"bead_bound", "membrane_bound", "cell_bound"}
-            and isinstance(output_part_id, str)
-            and output_part_id
-        ):
-            return AssociationTarget(
-                kind=AssociationTargetKind.CONTAINER,
-                id=output_part_id,
-            )
-        return None
-    target_kind = (
-        AssociationTargetKind.COMPONENT_ENTRY
-        if next_relation in {"bead_bound", "membrane_bound", "cell_bound"}
-        else AssociationTargetKind.CONTAINER
-    )
-    return AssociationTarget(kind=target_kind, id=associated_with)

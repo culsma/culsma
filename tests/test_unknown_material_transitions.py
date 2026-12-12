@@ -1,14 +1,27 @@
 """Known and symbolic quantities use the same material decisions (PM #178)."""
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
 from culsma.driver.stub import StubDriver
+from culsma.pipeline.program_registry import MagneticProgramOutput
 from culsma.runtime.executor import run
 from culsma.runtime.material.component_entries import (
     component_entry_has_quantity, merge_component_entry, merge_entry_provenance,
+    validate_component_entry_set,
 )
-from culsma.scientific_model.material import MaterialRelation, QuantitySnapshot
+from culsma.runtime.material.scientific_model_adapter import (
+    RuntimePartitionComponent, ScientificModelMaterialAdapter,
+)
+from culsma.runtime.material.separation_fate import (
+    ContentPhysicalState, ExplicitContentFate, resolve_separation_operation_contract,
+)
+from culsma.runtime.material.unknown_quantity import unknown_mass
+from culsma.scientific_model import create_default_scientific_model_resolver
+from culsma.scientific_model.material import (
+    AssociationTarget, AssociationTargetKind, MaterialEffectCoordinator, MaterialRelation, QuantitySnapshot,
+)
 from test_kernel_runtime import _build_plan_from_source
 
 
@@ -291,7 +304,7 @@ def test_public_adapter_and_provider_receive_symbolic_quantity():
     snapshot = adapter.build_component_snapshot(**args, component=component)
     assert snapshot.quantity.value is None
     assert dict(snapshot.quantity.shares) == entry['quantity']['shares']
-    effect = adapter.resolve(**args, components={entry['entry_id']: component},
+    effect = adapter.resolve_separation(**args, components={entry['entry_id']: component},
         operation_contract=resolve_separation_operation_contract(
             _sep_step().args['program'], outputs=tuple(CentrifugeProgramOutput)),
         request_id='unknown-provider', output_ids_by_part={'0': 'supernatant-output', '1': 'pellet-output'})
@@ -393,3 +406,74 @@ def test_component_portion_preserves_small_declared_solute_and_split_rounding():
     remaining, moved = split_component_entry(entry, 0.1)
     assert remaining['amount'] == entry['amount'] - moved['amount']
     assert remaining['quantity']['value'] == entry['quantity']['value'] - moved['quantity']['value']
+
+
+@pytest.mark.parametrize('amount,quantity,fraction,expected', [
+    (2.0, None, 0.4, True),
+    (None, {'status': 'unknown', 'dimension': 'mass', 'unit': 'mg', 'value': None,
+            'cross_axis_projection': False, 'shares': {'beads': 1.0}}, 0.4, True),
+    (None, {'status': 'unknown', 'dimension': 'mass', 'unit': 'mg', 'value': None,
+            'cross_axis_projection': False, 'shares': {'beads': 1.0}}, 0.0, False),
+    (0.0, None, 1.0, False),
+    (2e-12, None, 0.1, False),
+    (2e-12, {'unit': 'mg', 'value': 2e-12, 'solution_solute': True}, 0.1, True),
+])
+def test_magnetic_support_lookup_uses_projected_quantity(amount, quantity, fraction, expected):
+    adapter = ScientificModelMaterialAdapter(
+        MaterialEffectCoordinator(create_default_scientific_model_resolver()))
+    component = RuntimePartitionComponent(
+        component_id='beads', content_ref='BEADS', amount=amount, quantity=quantity,
+        explicit_fate=None,
+        physical_state=ContentPhysicalState(association='free', accessibility='accessible',
+                                           preservation_state='declared', source='test'),
+    )
+    state = {'content_registry': {'BEADS': {'content_attrs': {'bead_property': 'magnetic'}}}}
+    assert component.has_output_quantity(fraction) is expected
+    component = replace(component, explicit_fate=ExplicitContentFate(
+        component_id='beads', ratios=(fraction, 1-fraction), declared_slots=('bound', 'flowthrough')))
+    contract = resolve_separation_operation_contract(
+        {'name': 'magnetic_program', 'args': []}, outputs=tuple(MagneticProgramOutput))
+    snapshot = adapter.build_component_snapshot(
+        state=state, source={}, source_quantities={}, component=component, source_id="tube",
+    )
+    assert component.attributes(state) == {"bead_property": "magnetic"}
+    assert component.is_magnetic_support(state)
+    fates = adapter.separation.resolve_allocations(
+        state=state, components={"beads": component}, snapshots={"beads": snapshot},
+        operation=contract, request_id="support",
+    )
+    assert fates["beads"].allocation.presence_by_role["bound"] is expected
+    for target_id in ("beads", "missing"):
+        target = AssociationTarget(AssociationTargetKind.COMPONENT_ENTRY, target_id)
+        bound = replace(snapshot, relationship=replace(
+            snapshot.relationship, relation="bead_bound", association_target=target,
+        ))
+        facts = adapter.transition.build_transition_context(
+            state=state, component=component, snapshot=bound, operation=contract,
+            output=contract.outputs[0], fates=fates,
+        )
+        assert facts["original_support"] == (fates["beads"].allocation if target_id == "beads" else None)
+        assert adapter.transition.resolve_output_target(bound, contract.outputs[0], "tube", fates) == target
+
+
+@pytest.mark.parametrize('relation', ['bead_bound', 'membrane_bound', 'cell_bound'])
+@pytest.mark.parametrize('support_amount', [0.0, 1.0, None])
+@pytest.mark.parametrize('subject_amount', [1.0, None])
+def test_bound_entries_require_live_targets_for_known_and_unknown_quantities(
+    relation, support_amount, subject_amount,
+):
+    subject = {'entry_id': 'subject', 'content_ref': 'TARGET', 'amount': subject_amount,
+               'relation': relation, 'associated_with': 'support',
+               'association_target_kind': 'component_entry'}
+    support = {'entry_id': 'support', 'content_ref': 'SUPPORT', 'amount': support_amount,
+               'relation': 'free'}
+    for entry in (subject, support):
+        if entry['amount'] is None:
+            entry['quantity'] = unknown_mass(entry['entry_id'])
+    before = deepcopy([subject, support])
+    if support_amount == 0:
+        with pytest.raises(ValueError, match='references empty component entry'):
+            validate_component_entry_set([subject, support], owner='test')
+    else:
+        validate_component_entry_set([subject, support], owner='test')
+    assert [subject, support] == before

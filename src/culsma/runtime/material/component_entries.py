@@ -122,6 +122,19 @@ def validate_component_entry_set(
                 f"Entry '{entry_id}' references missing component entry "
                 f"'{associated_with}'"
             )
+    live_entry_ids = {
+        entry["entry_id"] for entry in entries if component_entry_has_quantity(entry)
+    }
+    for entry in entries:
+        if (
+            entry.get("association_target_kind") == AssociationTargetKind.COMPONENT_ENTRY.value
+            and entry["entry_id"] in live_entry_ids
+            and entry.get("associated_with") not in live_entry_ids
+        ):
+            raise ValueError(
+                f"Entry '{entry['entry_id']}' references empty component entry "
+                f"'{entry.get('associated_with')}'"
+            )
 
 
 def association_target_kind_for_relation(

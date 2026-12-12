@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import pytest
+
 from culsma.driver.stub import StubDriver
+from culsma.runtime.material.diagnostics import partition_diagnostics
+from culsma.runtime.material.partition import resolve_declared_allocations
+from culsma.runtime.material.result import MaterialEffectFailure
 from culsma.pipeline.plan_nodes import PlanProgram, PlanStep, ProtocolPlan
 from culsma.runtime.executor import run
 from culsma.runtime.material_compute import apply_step
@@ -1473,7 +1478,43 @@ def test_sep_custom_component_uses_configured_partition_ratio():
     assert _rounded_components(result.material_state["containers"][slots["0"]]) == {"CUSTOM": 20.0}
     assert _rounded_components(result.material_state["containers"][slots["1"]]) == {"CUSTOM": 80.0}
     assert result.delta["partition"]["ratios_by_component"] == {"CUSTOM": {"0": 0.2, "1": 0.8}}
-    assert result.diagnostics == []
+    assert [(d.severity, d.code) for d in result.diagnostics] == [
+        ("warning", "MAT_COMPONENT_PARTITION_RATIOS_DEPRECATED"),
+    ]
+    assert result.diagnostics == partition_diagnostics(_sep_step(), result.delta["partition"])
+
+
+def test_legacy_allocation_normalizes_only_unshadowed_weights():
+    state = _partition_state(
+        components={"MEDIUM": 100.0}, registry={"MEDIUM": ("formulation", "medium")},
+        metadata={"component_partition_ratios": {"MEDIUM": [2, 8]}},
+    )
+    fates = resolve_declared_allocations(state["containers"]["lysate"], None)
+    assert fates["MEDIUM"].ratios == (0.2, 0.8)
+    result = apply_step(step=_sep_step(component_fates={
+        "MEDIUM": {"supernatant": 0.7, "pellet": 0.3},
+    }), material_state=state)
+    assert result.ok and not result.diagnostics
+    assert result.delta["partition"]["ratios_by_component"]["MEDIUM"] == {"0": 0.7, "1": 0.3}
+
+
+@pytest.mark.parametrize("weights", [
+    [True, False], [-1, 2], [0, 0], ["NaN", 1], [float("inf"), 1], [1e308, 1e308],
+    [1], {"0": 1, "1": 0, "2": 1}, {"0": 1, 0: 0}, None,
+])
+def test_invalid_legacy_weights_do_not_fall_back_to_table_2(weights):
+    state = _partition_state(
+        components={"MEDIUM": 100.0}, registry={"MEDIUM": ("formulation", "medium")},
+        metadata={"component_partition_ratios": {"MEDIUM": weights}},
+    )
+    failure = resolve_declared_allocations(state["containers"]["lysate"], None)
+    assert isinstance(failure, MaterialEffectFailure)
+    result = apply_step(step=_sep_step(), material_state=state)
+    assert not result.ok
+    assert failure.code in {"MAT_SEPARATION_FATE_RULE_VALUE_INVALID", "MAT_SEPARATION_FATE_RULE_SHAPE_INVALID"}
+    assert [d.code for d in result.diagnostics] == [failure.code]
+    assert not result.material_state["indexed_bindings"]
+    assert result.material_state["containers"]["lysate"]["components"] == {"MEDIUM": 100.0}
 
 
 def test_frac_creates_ordered_indexed_bindings():

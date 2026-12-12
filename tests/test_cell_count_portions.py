@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from culsma.pipeline.plan_nodes import PlanStep
+from culsma.runtime.replay import replay_events
+from culsma.scientific_model.material import MaterialStateMachine
 from culsma.runtime.material.suspension import (
     recorded_liquid_volume_uL,
     resolve_count_aliquot,
@@ -29,6 +31,21 @@ def test_count_portion_eligibility_uses_live_cell_relationships(relation, expect
     sample["component_entries"][0]["amount"] = 0
     sample["component_entries"][0]["quantity"]["value"] = 0
     assert not supports_proportional_count_aliquot(sample)
+
+
+@pytest.mark.parametrize("relation,dispersion,mixed,rule", [
+    ("pellet", "pellet", False, "R_DISTURB"),
+    ("pellet", "pellet", True, "R_DISTURB"),
+    ("pellet", "declared", True, None),
+    ("free", "unconfirmed", False, None),
+    ("free", "unconfirmed", True, "R_CONFIRM_DISPERSION"),
+    ("bead_bound", "pellet", True, None),
+])
+def test_dispersion_only_expires_derived_cell_states(relation, dispersion, mixed, rule):
+    decision = MaterialStateMachine.resolve_dispersion(relation, dispersion, mixed=mixed)
+    assert (decision.rule_id if decision else None) == rule
+    if decision:
+        assert decision.next_relation == "free"
 
 
 def test_recorded_liquid_volume_excludes_cell_count_and_mass_proxy():
@@ -112,6 +129,7 @@ protocol T {
         assert target["volume_uL"] == 0
     else:
         assert result.ok, [d.to_dict() for d in result.diagnostics]
+        assert replay_events(result.events).artifacts["material_state"] == material
         assert target["component_quantities"]["PBMC"]["value"] == pytest.approx(requested)
         assert target["volume_uL"] == pytest.approx(5 * requested / 100000)
     assert sum(c.get("component_quantities", {}).get("PBMC", {}).get("value", 0)

@@ -23,6 +23,7 @@ from culsma.scientific_model.material import (
     MATERIAL_STATE_TRANSITION,
     ComponentFate,
     MaterialRelation,
+    OperationSnapshot,
     OutputRoleSnapshot,
     SepEffectCoordinator,
     SeparationDecision,
@@ -36,6 +37,7 @@ from culsma.runtime.material.component_entries import (
     container_component_entries,
     next_component_entry_id,
     plan_component_entry_transfer,
+    project_component_entries,
     replace_component_entries,
 )
 from culsma.runtime.material.contents_state import refresh_scientific_model_relationships
@@ -239,7 +241,47 @@ def test_public_partition_adapter_resolves_decisions_without_material_projection
         component=component,
         source_id="sample",
     )
-    resolution = adapter.resolve(
+    source_components = {"MEDIUM": component}
+    assert adapter.separation.coordinator is adapter.transition.coordinator
+    assert not operation_contract.preserves_surface("1")
+    request = adapter.separation.build_request(
+        state=state, components=source_components, pending=(snapshot,),
+        operation=operation_contract, request_id="adapter-direct",
+    )
+    assert request.capability == MATERIAL_SEPARATION_FATE
+    fates = adapter.separation.resolve_allocations(
+        state=state, components=source_components, snapshots={"MEDIUM": snapshot},
+        operation=operation_contract, request_id="adapter-direct",
+    )
+    assert provider.calls == [MATERIAL_SEPARATION_FATE]
+    fate = fates["MEDIUM"]
+    assert fate.allocation.fractions == (0, 1)
+    assert fate.allocation.presence_by_role == {"supernatant": False, "pellet": True}
+    first, second = operation_contract.outputs
+    transition = adapter.transition.resolve_output_transition(
+        request_id="adapter-direct", state=state, component=component, snapshot=snapshot,
+        operation=operation_contract, output=second, output_id="1", fraction=1,
+        fates=fates, authored=None,
+    )
+    assert provider.calls == [MATERIAL_SEPARATION_FATE, MATERIAL_STATE_TRANSITION]
+    assert transition.next_relation == "pellet"
+    assert ResolvedComponentOutput.from_transition(first, 0, fate, None).transition_source == "none"
+    assert ResolvedComponentOutput.from_transition(second, 1, fate, transition).next_label == "custom_pellet_output"
+    moved = adapter.transition.resolve_movement_transition(
+        request_id="move", snapshot=snapshot, destination_id="D", count_quantity=False,
+    )
+    assert provider.calls[-2:] == [MATERIAL_STATE_TRANSITION, MATERIAL_STATE_TRANSITION]
+    assert moved == adapter.transition.resolve_component_transition(
+        request_id="move", source_entry_id="MEDIUM", snapshot=snapshot,
+        operation=OperationSnapshot("material_move", "move", (OutputRoleSnapshot("D", "destination"),)),
+        context={"cross_container": True}, target=moved.next_association_target,
+    )
+    assert MaterialEffectFailure.from_coordination(
+        adapter.separation.coordinator.resolve(request), capability=request.capability,
+    ) is None
+
+    assert type(adapter).resolve is type(adapter).resolve_separation
+    resolution = adapter.resolve_separation(
         state=state,
         source=source,
         source_quantities=source["component_quantities"],
@@ -1458,6 +1500,11 @@ def test_cell_suspension_refresh_preserves_distinct_scientific_entry_states() ->
     assert relationship is not None
     assert relationship["material_state"] == "mixed"
     assert relationship["material_state_source"] == "component_entries"
+    relationships = list(container["material_relationships"])
+    project_component_entries(container)
+    assert container["material_relationships"] == relationships
+    refresh_cell_suspension_relationship(state, "tube")
+    assert container["material_relationships"] == relationships
 
 
 def test_cell_suspension_refresh_cannot_override_authoritative_entry_state() -> None:

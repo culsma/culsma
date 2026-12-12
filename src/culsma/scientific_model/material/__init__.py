@@ -31,6 +31,7 @@ from .contracts import (
     QuantitySnapshot,
     RelationshipSnapshot,
     RelationshipTransition,
+    SeparationAllocation,
     SeparationDecision,
     StateTransitionDecision,
     empty_material_mapping,
@@ -49,6 +50,7 @@ from .rulebook import (
     resolve_separation_fate_rule,
     output_label,
 )
+from .state_machine import MaterialStateMachine
 from .validation import (
     MaterialValidationIssue,
     MaterialValidationResult,
@@ -92,6 +94,8 @@ __all__ = [
     "RulebookOutcome",
     "SeparationFateMatch",
     "SepEffectCoordinator",
+    "SeparationAllocation",
+    "MaterialStateMachine",
     "SeparationDecision",
     "StateTransitionDecision",
     "classify_canonical_content",
