@@ -176,7 +176,8 @@ Coverage settings and the minimum combined line/branch score live in
   internal design documents.
 - Public smoke validation uses generated protocol source rather than bundled
   example files.
-- This repository is licensed under Apache-2.0. See `LICENSE`.
+- This repository is licensed under [Apache-2.0](LICENSE). See the
+  [trademark policy](TRADEMARK.md) for use of the Culsma name and logo.
 
 ## Support and Maintenance Policy
 
