@@ -12,57 +12,20 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg"></a>
 </p>
 
-Culsma is the public reference implementation of the current Culsma language and execution stack.
-The public release is distributed as a Python-based CLI.
+Culsma is a language for describing laboratory protocols. This repository
+provides the reference implementation and a Python command-line interface.
 
-The executable core is organized in:
-
-- `src/culsma/parser/`
-- `src/culsma/pipeline/`
-- `src/culsma/runtime/`
-- `src/culsma/driver/`
-- `src/culsma/stdlib/`
-- `tests/`
-
-The repository also maintains the workflow benchmark cases and reproduction tools under
-[`benchmarks/`](benchmarks/README.md), separate from the language
-implementation and its PyPI package. This is the canonical maintenance location
-for the paper's cases. The Culsma 1.0.9 evaluation covers 173/173 source steps;
-inputs and results are retained by version. The paper's fixed evaluation remains
-available in the [v1.0.7 source release](https://github.com/culsma/culsma/releases/tag/v1.0.7).
-
-It intentionally leaves out full manuscript sources, MCP tooling, editor
-integrations, and internal design-workspace documents.
+The [workflow benchmarks](benchmarks/README.md) include source procedures,
+Culsma programs, results by version and instructions for reproducing the
+paper's evaluation.
 
 ## Install
 
-For the current public release, install from PyPI:
+Install the latest release from PyPI.
 
 ```bash
 python -m pip install culsma
 ```
-
-You can also install directly from the `v1.0.11` tag:
-
-```bash
-python -m pip install "culsma @ git+https://github.com/culsma/culsma.git@v1.0.11"
-```
-
-Version 1.0.11 adds environment media, component-aware fractionation,
-shared magnetic separation, external driver lifecycle support, and a unified
-[benchmark reproduction command](benchmarks/README.md#reproduce-the-paper).
-
-Release notes are in [CHANGELOG.md](CHANGELOG.md).
-
-For internal preview testing, [1.0.12rc1](https://github.com/culsma/culsma/releases/tag/internal-1.0.12rc1)
-is available with wheel and source distributions on GitHub:
-
-```bash
-python -m pip install "culsma @ git+https://github.com/culsma/culsma.git@internal-1.0.12rc1"
-```
-
-The public language reference is maintained in the companion
-`culsma-reference` repository/worktree.
 
 ## VS Code Support
 
@@ -82,7 +45,7 @@ src/culsma/runtime/   execution state, events, and material compute
 src/culsma/driver/    backend boundary and concrete drivers
 src/culsma/stdlib/    bundled standard-library source
 tests/                regression and runtime tests
-benchmarks/   fixed paper benchmark, expected results and reproduction tools
+benchmarks/           workflow benchmarks and reproduction tools
 ```
 
 ## Quick Run
@@ -95,6 +58,9 @@ protocol CliSmoke {
   let sample = tube(label = "AcquisitionSample", capacity = 2000uL, load = [content(kind = "biosample", code = "S1", type = "cell_sample"):1000uL]);
   return sample;
 }
+
+let result = CliSmoke();
+return result;
 CULSMA
 ```
 
@@ -192,6 +158,7 @@ Coverage settings and the minimum combined line/branch score live in
 ## More
 
 - Documentation: [culsma.dev](https://culsma.dev/)
+- Language reference: `culsma-reference` repository
 - Paper and citation: [Culsma: A Formal Language for Laboratory Protocols](https://doi.org/10.64898/2026.05.07.723509)
   (bioRxiv preprint). Accepted for publication in *Frontiers in Computer Science*.
   [Journal abstract (DOI 10.3389/fcomp.2026.2021076)](https://www.frontiersin.org/journals/computer-science/articles/10.3389/fcomp.2026.2021076/abstract)
@@ -205,14 +172,13 @@ Coverage settings and the minimum combined line/branch score live in
 ## Release Boundary
 
 - This repository is the public code boundary for Culsma v1.0.x.
+- It excludes manuscript sources, MCP tooling, editor integrations and
+  internal design documents.
 - Public smoke validation uses generated protocol source rather than bundled
   example files.
 - This repository is licensed under Apache-2.0. See `LICENSE`.
 
 ## Support and Maintenance Policy
-
-Culsma is a public open-source reference implementation of the Culsma language
-and execution stack.
 
 The repository is published as-is. Maintainer review is limited to narrowly
 scoped, reproducible defects in the current public baseline. General support,
