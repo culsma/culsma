@@ -193,7 +193,8 @@ Coverage settings and the minimum combined line/branch score live in
 
 - Documentation: [culsma.dev](https://culsma.dev/)
 - Paper and citation: [Culsma: A Formal Language for Laboratory Protocols](https://doi.org/10.64898/2026.05.07.723509)
-  (bioRxiv preprint)
+  (bioRxiv preprint). Accepted for publication in *Frontiers in Computer Science*.
+  [Journal abstract (DOI 10.3389/fcomp.2026.2021076)](https://www.frontiersin.org/journals/computer-science/articles/10.3389/fcomp.2026.2021076/abstract)
 - Software DOI: [10.5281/zenodo.20059616](https://doi.org/10.5281/zenodo.20059616)
 - Reference DOI: [10.5281/zenodo.20059696](https://doi.org/10.5281/zenodo.20059696)
 - Latest GitHub release: [github.com/culsma/culsma/releases/latest](https://github.com/culsma/culsma/releases/latest)
