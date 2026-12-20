@@ -1,8 +1,10 @@
 """The core owns commits and reports even when an external package owns devices."""
 from contextlib import contextmanager
-from pathlib import Path
+import sys
+from types import SimpleNamespace
+
 import pytest
-from culsma.cli import execute_pipeline
+from culsma.cli import execute_pipeline, main
 from culsma.driver.base import DriverCapabilityResult, DriverResult
 
 
@@ -11,6 +13,23 @@ def source(tmp_path):
     path = tmp_path / 'input.culs'
     path.write_text('let sample = well(label="sample", capacity=2mL);')
     return path
+
+
+@pytest.mark.parametrize(("entries", "code"), [
+    ([], "PROGRAM_EXECUTOR_NOT_INSTALLED"),
+    ([SimpleNamespace(load=lambda: object)], "PROGRAM_EXECUTOR_FACTORY_INVALID"),
+])
+def test_missing_or_incomplete_provider_never_falls_back_to_simulation(
+    source, monkeypatch, capsys, entries, code,
+):
+    monkeypatch.setattr("culsma.driver.interactors.entry_points", lambda **kwargs: entries)
+    monkeypatch.setattr(sys, "argv", ["culsma", "run", str(source), "--driver", "incomplete"])
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 2
+    captured = capsys.readouterr()
+    assert code in captured.err
+    assert not captured.out
 
 
 def test_factory_receives_plan_state_and_closes(source):

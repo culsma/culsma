@@ -6,8 +6,6 @@ import pytest
 from culsma.domains.agitation import AgitationMode, ShakeMotion
 from culsma.domains.agitation.contracts import ShakeMotionRule
 from culsma.driver.stub import StubDriver
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
 from culsma.frontend.resolver import resolve_program
 from culsma.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -155,14 +153,11 @@ def test_motion_is_deferred_at_plan_boundary_but_required_at_runtime():
         normalizer.normalize_runtime_arguments('agit', args)
 
 
-@pytest.mark.parametrize('driver_type', [HumanDriver, RobotDriver])
-def test_motion_reaches_real_driver_projection(driver_type):
+def test_motion_reaches_driver_request():
     recorder = RecordingDriver()
     result = run(plan=plan_source('let s=tube(label="S"); agit(sample=s,mode=shake,motion=rock,cycles=3);'), driver=recorder)
     assert result.ok
-    projection = driver_type().execute(recorder.actions[0])
-    assert projection.ok
-    args = projection.payload['projection']['semantic_args']
+    args = recorder.actions[0].args
     assert args['mode'] == 'shake' and args['motion'] == 'rock'
     assert 'cycles' in args
 

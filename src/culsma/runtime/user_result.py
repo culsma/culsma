@@ -117,11 +117,18 @@ def _build_report(
         skipped_steps=sum(1 for s in state.step_status.values() if s == "skipped"),
     )
 
+    headline = _headline(execution)
+    if getattr(state, "awaiting_host", None) is not None:
+        headline = "Waiting for host dispatch. No device action has been confirmed for this step."
+    elif "waiting" in state.step_status.values():
+        headline = "Waiting for a confirmed driver outcome. No automatic retry."
+    elif execution.ok and state.artifacts.get("projection_only"):
+        headline = "Command projection completed. No device execution was confirmed."
     final_material_state = getattr(state, "artifacts", {}).get("material_state")
     if not isinstance(final_material_state, dict):
         return LabReport(
             execution=execution,
-            headline=_headline(execution),
+            headline=headline,
             materials=MaterialsReport(has_material_state=False),
             qc_results=[],
             resource_summary=ResourceSummary(
@@ -196,7 +203,7 @@ def _build_report(
 
     return LabReport(
         execution=execution,
-        headline=_headline(execution),
+        headline=headline,
         materials=MaterialsReport(
             has_material_state=True,
             input_inventory=input_inventory,

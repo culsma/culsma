@@ -8,8 +8,7 @@ import pytest
 from culsma.frontend.resolver import resolve_files, resolve_program
 from culsma.pipeline.analysis import build_compile_analysis
 from culsma.pipeline.compile import compile_ast as _compile_ast
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.driver.stub import StubDriver
 from culsma.pipeline.plan import lower_ir_to_plan
 from culsma.pipeline.plan_nodes import PlanProgram, PlanStep, ProtocolPlan
@@ -363,7 +362,8 @@ protocol T {
     )
 
 
-def test_human_and_robot_drivers_share_requirement_surface():
+@pytest.mark.parametrize("driver_type", [StepRecorder, PreparedRecorder])
+def test_step_and_prepared_drivers_share_requirement_surface(driver_type):
     plan = _build_plan_from_source(
         """
 protocol T {
@@ -374,37 +374,12 @@ protocol T {
 }
 """
     )
-    human_result = run(
-        plan=plan,
-        driver=HumanDriver(supported_requirements={"gentle"}),
-        state=_runtime_state_with_source(plan, source="feed"),
-    )
-    robot_result = run(
-        plan=plan,
-        driver=RobotDriver(supported_requirements={"gentle"}),
-        state=_runtime_state_with_source(plan, source="feed"),
-    )
-
-    assert human_result.ok
-    assert robot_result.ok
-    human_completed = [
-        e
-        for e in human_result.events
-        if e.kind == "STEP_COMPLETED"
-        and e.payload.get("driver_code") == "DRV_HUMAN_OK"
-        and e.payload.get("driver_payload", {}).get("op") == "Mutation"
-    ]
-    robot_completed = [
-        e
-        for e in robot_result.events
-        if e.kind == "STEP_COMPLETED"
-        and e.payload.get("driver_code") == "DRV_ROBOT_OK"
-        and e.payload.get("driver_payload", {}).get("op") == "Mutation"
-    ]
-    assert len(human_completed) == 1
-    assert len(robot_completed) == 1
-    assert human_completed[0].payload["driver_payload"]["driver_kind"] == "human"
-    assert robot_completed[0].payload["driver_payload"]["driver_kind"] == "robot"
+    result = run(plan=plan, driver=driver_type(supported_requirements={"gentle"}),
+                 state=_runtime_state_with_source(plan, source="feed"))
+    assert result.ok
+    payload, = [e.payload["driver_payload"] for e in result.events
+                if e.kind == "STEP_COMPLETED" and e.payload.get("driver_payload", {}).get("op") == "Mutation"]
+    assert payload["gate"]["constraint"]["requirements"] == ["gentle"]
 
 
 def test_runtime_continue_mode_keeps_non_failfast_behavior():
@@ -3181,17 +3156,8 @@ protocol T {
 
 
 def test_runtime_resolves_cell_count_to_volume_before_driver_execution():
-    class CapturingHumanDriver:
-        def __init__(self):
-            self.delegate = HumanDriver()
-            self.executed_steps = []
-
-        def check(self, step):
-            return self.delegate.check(step)
-
-        def execute(self, step):
-            self.executed_steps.append(step)
-            return self.delegate.execute(step)
+    from driver_doubles import PreviewDriver
+    from unittest.mock import Mock
 
     plan = _build_plan_from_source(
         """
@@ -3205,12 +3171,14 @@ protocol T {
 }
 """
     )
-    driver = CapturingHumanDriver()
+    driver = PreviewDriver()
+    driver.execute = Mock(wraps=driver.execute)
 
     result = run(plan=plan, driver=driver)
 
     assert result.ok, [d.to_dict() for d in result.diagnostics]
-    mutation_step = next(step for step in driver.executed_steps if step.op == "Mutation")
+    assert result.state.artifacts["projection_only"]
+    mutation_step = next(call.args[0] for call in driver.execute.call_args_list if call.args[0].op == "Mutation")
     assert mutation_step.args["sources"][0]["right"]["unit"] == "uL"
     assert mutation_step.args["sources"][0]["right"]["value"] == 75.0
     resolution = mutation_step.args["_runtime_material_resolution"]["sources"][0]
@@ -3219,10 +3187,7 @@ protocol T {
     mutation_event = next(
         event for event in result.events if event.kind == "STEP_COMPLETED" and event.step_id == mutation_step.step_id
     )
-    assert mutation_event.payload["driver_payload"]["binding"]["pipette_label"] == "P200 single-channel pipette"
-    assert "25000.0cells corresponds to 75.0uL" in " ".join(
-        mutation_event.payload["driver_payload"]["instruction"]["details"]
-    )
+    assert mutation_event.payload["driver_status"] == "projected"
 
 
 def test_runtime_does_not_dispatch_internal_constructor_finalizer_to_driver():

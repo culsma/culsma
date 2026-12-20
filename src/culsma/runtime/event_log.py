@@ -21,9 +21,9 @@ class RuntimeEvent:
 
 
 class EventLog:
-    def __init__(self) -> None:
-        self._seq = 0
-        self.events: list[RuntimeEvent] = []
+    def __init__(self, events: list[RuntimeEvent] | None = None) -> None:
+        self.events = list(events or ())
+        self._seq = len(self.events)
 
     def emit(self, kind: str, step_id: str, payload: dict[str, Any] | None = None, span: Span | None = None) -> RuntimeEvent:
         self._seq += 1

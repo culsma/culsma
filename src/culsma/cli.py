@@ -14,11 +14,9 @@ from typing import Any, Callable, ContextManager
 
 from culsma.frontend.resolver import resolve_files
 from culsma.pipeline.compile import compile_ast
-from culsma.driver.base import Driver
+from culsma.driver.interface import Driver, PreparedStepDriver, ProgramExecutionRequest, ProgramExecutionError
 from culsma.pipeline.plan_nodes import PlanProgram
 from culsma.runtime.state import RuntimeState
-from culsma.driver.stub import StubDriver
-from culsma.driver.models import ProgramExecutionRequest, ProgramExecutionError
 from culsma.driver.interactors import ProgramExecutionInteractor
 from culsma.pipeline.entrypoints import resolve_entry
 from culsma.pipeline.plan import lower_ir_to_plan
@@ -407,9 +405,9 @@ def execute_pipeline(
     inventory_check: bool | dict[str, Any] | None = None,
     library_roots: list[Path] | None = None,
     *,
-    driver_factory: Callable[[PlanProgram, RuntimeState], ContextManager[Driver]] | None = None,
+    driver_factory: Callable[[PlanProgram, RuntimeState], ContextManager[Driver | PreparedStepDriver]] | None = None,
 ) -> dict[str, Any]:
-    """Run the language pipeline with an optional context-managed Driver factory.
+    """Run the language pipeline with an optional context-managed step adapter.
 
     The factory receives the compiled plan and authoritative runtime state. It
     owns device lifecycle only; material semantics and reports remain here.
@@ -444,10 +442,14 @@ def execute_pipeline(
         diagnostic.severity == "error" for diagnostic in plan.diagnostics
     )
     if can_run:
-        if driver_factory is not None and fail_ops:
-            raise ValueError("RUN_DRIVER_FAIL_OPS_UNSUPPORTED")
-        driver_context = (driver_factory(plan, state) if driver_factory is not None
-                          else nullcontext(StubDriver(fail_ops=fail_ops or set())))
+        if driver_factory is None:
+            from culsma.driver.stub import StubDriver
+
+            driver_context = nullcontext(StubDriver(fail_ops=fail_ops or set()))
+        else:
+            if fail_ops:
+                raise ValueError("RUN_DRIVER_FAIL_OPS_UNSUPPORTED")
+            driver_context = driver_factory(plan, state)
         with driver_context as driver:
             run_result = run(plan=plan, driver=driver, state=state)
         if run_result.user_result is None:
@@ -606,7 +608,7 @@ def print_deprecation_warnings(bundle: dict[str, Any]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Culsma execution kernel CLI")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     run_cmd = sub.add_parser("run", help="Run end-to-end kernel pipeline on one or more .culs files")
     run_cmd.add_argument(
@@ -672,7 +674,8 @@ def main() -> None:
     run_cmd.add_argument("--driver", help="Installed whole-program execution profile for an external driver")
     run_cmd.add_argument("--driver-config", type=Path, help="External driver configuration file")
 
-    replay_cmd = sub.add_parser("replay", help="Replay state from a run artifact JSON")
+    # Keep explicit help for existing scripts without listing replay as a normal run step.
+    replay_cmd = sub.add_parser("replay", description="Reconstruct step progress from saved run events.")
     replay_cmd.add_argument("--run-json", required=True, help="Path to an explicit run.json artifact")
     replay_cmd.add_argument("--out", required=True, help="Output JSON path for reconstructed state")
 

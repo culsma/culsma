@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from culsma.common.diagnostics import Diagnostic
 from culsma.domains.environment import EnvironmentValueError
 from culsma.domains.labware import PlateReference
-from culsma.driver.base import DriverResult
-from culsma.driver.groups import PreparedDriverStep, PreparedExecutionGroup, GroupDriverResult
+from culsma.driver.interface import (
+    ChromatographyCapability, ExecutionStatus, DriverResult, GroupDriverResult, PreparedDriverStep,
+    DriverStepProposal, PreparedStepDriver, PreparedExecutionGroup, RequirementCapability,
+)
 from culsma.runtime.event_log import EventLog
-from culsma.driver.framework.chromatography import ChromatographyCapability
-from culsma.driver.framework.requirements import RequirementCapability
+from culsma.runtime.context.control_flow import RepeatPosition
 from culsma.pipeline.plan_nodes import PlanProgram, PlanStep, ProtocolPlan, PlanStepTree
 from culsma.runtime.session import RuntimeSession
 from culsma.runtime.output import format_print_value
@@ -31,6 +32,7 @@ from culsma.pipeline.parameter_validation import ParameterValidationError
 class RuntimeStepState:
     resolved_step: PlanStep | None = None
     driver_code: str | None = None
+    driver_status: str | None = None
     driver_payload: dict[str, Any] = field(default_factory=dict)
     material_delta: dict[str, Any] | None = None
     observation_delta: dict[str, Any] | None = None
@@ -61,7 +63,7 @@ class BaseRuntimeStepHandler:
             return session.fail_fast
 
         try:
-            RequirementCapability.require_support(step.gate, session.driver)
+            RequirementCapability.require_support(step.gate, session.capabilities)
         except (TypeError, ValueError) as error:
             session.record_failed(step, reason="driver_requirement_unsupported", diagnostic=Diagnostic(
                 code="RT_DRIVER_REQUIREMENT_UNSUPPORTED", message=str(error),
@@ -100,6 +102,7 @@ class BaseRuntimeStepHandler:
             driver_payload=state.driver_payload,
             material_delta=state.material_delta,
             observation_delta=state.observation_delta,
+            payload_extra={"driver_status": state.driver_status} if state.driver_status else None,
         )
         state.recorded = True
 
@@ -308,10 +311,17 @@ class LocalStateStepHandler(BaseRuntimeStepHandler):
 
 class RepeatStepHandler(BaseRuntimeStepHandler):
     def execute_current_step(self, step: PlanStep, session: RuntimeSession, state: RuntimeStepState) -> bool:
-        repeat_result = _execute_runtime_repeat_bind(step=step, session=session)
+        return self.execute_iterations(step, session, state)
+
+    def execute_iterations(self, step, session, state, position=None, receipt=None):
+        repeat_result = _execute_runtime_repeat_bind(step=step, session=session, position=position, receipt=receipt)
         session.extend_diagnostics(repeat_result["diagnostics"])
         for event in repeat_result["events"]:
             session.event_log.emit(event.kind, event.step_id, payload=event.payload, span=event.span)
+        if repeat_result["status"] == "waiting":
+            session.record_waiting(step, waiting_member=repeat_result["waiting_member"])
+            state.recorded = True
+            return False
         if repeat_result["status"] == "completed":
             session.record_completed(
                 step,
@@ -331,10 +341,17 @@ class RepeatStepHandler(BaseRuntimeStepHandler):
 
 class DriverBackedStepHandler(BaseRuntimeStepHandler):
     def execute_current_step(self, step, session, state):
-        prepared = self.prepare_step(step, session, state)
+        if isinstance(session.driver, GroupResultDriver) and step.step_id in session.driver.prepared:
+            prepared = session.driver.member(step, session.state)
+        else:
+            prepared = self.prepare_step(step, session, state)
         if prepared is None:
             return session.fail_fast
-        result = session.driver.execute(prepared.driver_step)
+        if isinstance(session.driver, PreparedStepDriver):
+            # Keep the runtime's commit candidate private even for mutable nested payloads.
+            result = session.driver.execute_prepared(deepcopy(prepared))
+        else:
+            result = session.driver.execute(prepared.driver_step)
         return self.apply_result(step, session, state, prepared, result)
 
     def prepare_step(self, step, session, state):
@@ -351,7 +368,7 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             state.recorded = True
             return None
         try:
-            ChromatographyCapability.require_support(runtime_step.args, session.driver)
+            ChromatographyCapability.require_support(runtime_step.args, session.capabilities)
         except ValueError as error:
             session.record_failed(step, reason="driver_requirement_unsupported", diagnostic=Diagnostic(
                 code="RT_DRIVER_REQUIREMENT_UNSUPPORTED", message=str(error),
@@ -380,7 +397,12 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             material_result.delta if material_result is not None else None,
         )
         state.resolved_step = driver_step
-        capability = session.driver.check(driver_step)
+        before = copy_material_snapshot(session.state.artifacts.get("material_state", {"containers": {}}))
+        if isinstance(session.driver, PreparedStepDriver):
+            proposal = DriverStepProposal(runtime_step, driver_step, material_result, before)
+            capability = session.driver.check_prepared(deepcopy(proposal))
+        else:
+            capability = session.driver.check(driver_step)
         if not capability.ok:
             unsupported_parts = list(capability.unsupported_requirements) + list(
                 capability.unsupported_constraint_options
@@ -404,6 +426,7 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
                     "unsupported_constraint_options": list(capability.unsupported_constraint_options),
                 },
                 payload_extra={
+                    "driver_error": asdict(capability.error),
                     "unsupported_requirements": list(capability.unsupported_requirements),
                     "unsupported_constraint_options": list(capability.unsupported_constraint_options),
                 },
@@ -411,17 +434,22 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             state.recorded = True
             return None
 
-        return PreparedDriverStep(
-            runtime_step, driver_step, material_result,
-            copy_material_snapshot(session.state.artifacts.get("material_state", {"containers": {}})),
-            capability,
-        )
+        return PreparedDriverStep(runtime_step, driver_step, material_result, before, capability)
 
     def apply_result(self, step, session, state, prepared, result):
         runtime_step = prepared.runtime_step
         material_result = prepared.material_result
         driver_step = prepared.driver_step
-        if result.ok:
+        result = result.for_step(step.step_id, projection_only=session.capabilities.projection_only)
+        status = result.status
+        state.driver_status = status.value
+        if status.unresolved:
+            if status is ExecutionStatus.AWAITING_HOST:
+                session.pending_request = prepared
+            session.record_driver_waiting(step, result)
+            state.recorded = True
+            return False
+        if status.successful:
             observation_delta: dict[str, Any] | None = None
             material_delta = (material_result.delta or None) if material_result is not None else None
             if material_result is not None:
@@ -443,7 +471,7 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             state.observation_delta = observation_delta
             return False
 
-        severity = _driver_error_severity(result.payload)
+        severity = result.error.severity
         session.record_failed(
             step,
             reason="driver_error",
@@ -459,7 +487,8 @@ class DriverBackedStepHandler(BaseRuntimeStepHandler):
             driver_code=result.code,
             driver_payload=result.payload,
             history_extra={"driver_error_severity": severity},
-            payload_extra={"driver_error_severity": severity},
+            payload_extra={"driver_error_severity": severity, "driver_status": status.value,
+                           "driver_error": asdict(result.error)},
         )
         state.recorded = True
         return session.fail_fast and severity == "fatal"
@@ -531,18 +560,22 @@ class GroupPreparationStepHandler(DriverBackedStepHandler):
 class GroupResultDriver:
     """Consume already executed results, never call an external device."""
 
-    def __init__(self, source, prepared, result):
-        self.source = source
+    def __init__(self, prepared, result):
         self.prepared = {p.driver_step.step_id: p for p in prepared.members}
         self.results = dict(zip(result.member_ids, result.results))
-        self.supported_requirement_types = getattr(source, "supported_requirement_types", frozenset())
-        self.supported_chromatography_types = getattr(source, "supported_chromatography_types", frozenset())
 
     def check(self, step):
-        member = self.prepared.get(step.step_id)
-        if member is None:
+        # A failed group preparation can leave a dispatchable prefix. The
+        # first invalid member still runs local validation for its diagnostic.
+        if step.step_id not in self.prepared:
             raise ValueError("RT_GROUP_RESULT_INVALID")
-        return member.capability
+        return self.prepared[step.step_id].capability
+
+    def member(self, step, state):
+        member = self.prepared.get(step.step_id)
+        if member is None or member.before_material_state != state.artifacts.get("material_state", {"containers": {}}):
+            raise ValueError("RT_GROUP_RESULT_INVALID")
+        return member
 
     def execute(self, step):
         member = self.prepared.get(step.step_id)
@@ -569,7 +602,7 @@ class MutationGroupStepHandler:
             ), driver_payload={"unresolved_members": unresolved})
             return True
         session.mark_running(step)
-        if getattr(session.driver, "supports_group_execution", False):
+        if session.capabilities.supports_group_execution:
             return self.handle_native(step, session)
         return self.handle_members(step, session)
 
@@ -585,6 +618,14 @@ class MutationGroupStepHandler:
                     span=member.span, node_id=member.step_id))
                 continue
             aborted = self.member_handler.handle(member, session)
+            if session.waiting:
+                details = {"waiting_member": member.step_id}
+                if isinstance(session.driver, GroupResultDriver):
+                    # The backend already dispatched the group. Retain all returned
+                    # facts, including those beyond the first unresolved member.
+                    details["member_results"] = {key: asdict(value) for key, value in session.driver.results.items()}
+                session.record_waiting(step, **details)
+                return False
             if aborted:
                 session.record_failed(step, reason="group_member_failed")
                 return True
@@ -615,15 +656,21 @@ class MutationGroupStepHandler:
     def handle_native(self, step, session):
         prepared = self.prepare_group(step, session)
         driver = session.driver
-        expected = tuple(m.driver_step.step_id for m in prepared.members)
-        result = driver.execute_group(prepared) if prepared.members else GroupDriverResult((), ())
-        if (not isinstance(result, GroupDriverResult) or result.member_ids != expected
-                or len(result.results) != len(expected)
-                or any(not isinstance(r, DriverResult) for r in result.results)):
+        result = driver.execute_group(deepcopy(prepared)) if prepared.members else GroupDriverResult((), ())
+        return self.apply_group_result(step, session, prepared, result)
+
+    def apply_group_result(self, step, session, prepared, result):
+        driver = session.driver
+        if not isinstance(result, GroupDriverResult) or not result.matches(prepared):
             session.record_failed(step, reason="invalid_group_result", diagnostic=Diagnostic(
                 "RT_GROUP_RESULT_INVALID", "Group result does not match prepared member identities", step.span, node_id=step.step_id))
             return True
-        session.driver = GroupResultDriver(driver, prepared, result)
+        if result.handoff is not None:
+            if result.handoff.status is ExecutionStatus.AWAITING_HOST:
+                session.pending_request = prepared
+            session.record_driver_waiting(step, result.handoff)
+            return False
+        session.driver = GroupResultDriver(prepared, result)
         try:
             return self.handle_members(step, session)
         finally:
@@ -686,17 +733,46 @@ class RuntimeStepDispatcher:
         self.driver_handler = DriverBackedStepHandler()
         self.group_handler = MutationGroupStepHandler(self.driver_handler)
 
+    def resume(self, step, session, request, receipt):
+        """Finish a started statement without re-running its entry checks or device call."""
+        session.state.step_status[step.step_id] = "running"
+        try:
+            if isinstance(request, RepeatPosition):
+                return self.repeat_handler.execute_iterations(step, session, RuntimeStepState(), request, receipt)
+            if isinstance(request, PreparedExecutionGroup):
+                return self.group_handler.apply_group_result(step, session, request, receipt)
+            if step.op == "MutationGroup":
+                member = next(m for m in PlanStepTree.children(step) if m.step_id == request.driver_step.step_id)
+                session.state.step_status[member.step_id] = "running"
+                aborted = self.finish_request(member, session, request, receipt)
+                if aborted:
+                    session.record_failed(step, reason="group_member_failed")
+                    return True
+                return self.group_handler.handle_members(step, session)
+            return self.finish_request(step, session, request, receipt)
+        finally:
+            self.close_completed_scopes(step, session)
+
+    def finish_request(self, step, session, request, receipt):
+        state = RuntimeStepState(resolved_step=request.driver_step)
+        aborted = self.driver_handler.apply_result(step, session, state, request, receipt)
+        if not state.recorded:
+            self.driver_handler.record_terminal_result(step, session, state)
+        return aborted
+
     def dispatch(self, step: PlanStep, session: RuntimeSession) -> bool:
         expire_session_scopes(session, step_id=step.step_id,
                               active={scope["scope_id"] for scope in scopes(step)})
         try:
             return self._dispatch(step, session)
         finally:
-            # Hosted drivers may suspend before an external effect is committed.
-            # A pending step is not a lexical exit and must keep its guarantee.
-            if session.state.step_status.get(step.step_id) in {"completed", "skipped"}:
-                expire_session_scopes(session, step_id=step.step_id,
-                                      ended=set((step.gate or {}).get("separation_scope_ends", [])))
+            self.close_completed_scopes(step, session)
+
+    def close_completed_scopes(self, step, session):
+        # A pending step is not a lexical exit and must keep its guarantee.
+        if session.state.step_status.get(step.step_id) in {"completed", "skipped"}:
+            expire_session_scopes(session, step_id=step.step_id,
+                                  ended=set((step.gate or {}).get("separation_scope_ends", [])))
 
     def _dispatch(self, step: PlanStep, session: RuntimeSession) -> bool:
         if step.op == "print":
@@ -813,14 +889,7 @@ def _loop_iteration_for_prefix(step_id: str, loop_prefix: str) -> int | None:
     return None
 
 
-def _driver_error_severity(payload: dict[str, Any]) -> str:
-    raw = payload.get("error_severity") if isinstance(payload, dict) else None
-    if isinstance(raw, str) and raw.lower() in {"fatal", "non_fatal"}:
-        return raw.lower()
-    return "fatal"
-
-
-def _execute_runtime_repeat_bind(*, step: PlanStep, session: RuntimeSession) -> dict[str, Any]:
+def _execute_runtime_repeat_bind(*, step: PlanStep, session: RuntimeSession, position=None, receipt=None) -> dict[str, Any]:
     binding = step.args.get("binding")
     iterable_expr = step.args.get("iterable")
     body_steps = step.args.get("body_steps")
@@ -841,7 +910,7 @@ def _execute_runtime_repeat_bind(*, step: PlanStep, session: RuntimeSession) -> 
             "reason": "repeat_body_invalid",
         }
 
-    items = session.value_resolver.eval_repeat_items(iterable_expr, session.state)
+    items = position.items if position else session.value_resolver.eval_repeat_items(iterable_expr, session.state)
     if items is UNRESOLVED:
         return {
             "status": "failed",
@@ -864,14 +933,15 @@ def _execute_runtime_repeat_bind(*, step: PlanStep, session: RuntimeSession) -> 
     previous_binding = deepcopy(local_bindings.get(binding)) if isinstance(local_bindings, dict) and binding in local_bindings else None
     nested_events = []
     nested_diagnostics = []
-    completed_iterations = 0
+    completed_iterations = position.index if position else 0
     status = "completed"
     reason: str | None = None
 
-    from culsma.runtime.executor import run
+    from culsma.runtime.executor import RuntimeExecutor
 
     try:
-        for iteration_index, item in enumerate(items):
+        for iteration_index in range(completed_iterations, len(items)):
+            item = items[iteration_index]
             if isinstance(local_bindings, dict):
                 local_bindings[binding] = session.value_resolver.value_to_serialized(deepcopy(item))
             iteration_steps = _instantiate_runtime_repeat_steps(
@@ -891,14 +961,22 @@ def _execute_runtime_repeat_bind(*, step: PlanStep, session: RuntimeSession) -> 
                 diagnostics=[],
                 span=step.span,
             )
-            iteration_result = run(
-                plan=iteration_plan,
-                driver=session.driver,
-                state=session.state,
-                on_error=session.on_error,
-            )
+            iteration_result = RuntimeExecutor.execute_iteration(
+                iteration_plan, session, frame=position.child if position else None, receipt=receipt)
+            position = receipt = None
             nested_events.extend(iteration_result.events)
             nested_diagnostics.extend(iteration_result.diagnostics)
+            for member in iteration_steps:
+                if session.state.step_status.get(member.step_id) == "waiting":
+                    child = session.state.continuation
+                    if child is not None:
+                        # Child events and diagnostics have already been merged into the parent.
+                        child.events = []
+                        child.diagnostics = []
+                        session.pending_request = RepeatPosition(deepcopy(items), iteration_index, child)
+                        session.state.continuation = None
+                    return {"status": "waiting", "waiting_member": member.step_id,
+                            "events": nested_events, "diagnostics": nested_diagnostics}
             completed_iterations += 1
             if _runtime_repeat_iteration_failed(iteration_steps, session.state):
                 status = "failed"

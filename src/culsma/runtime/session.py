@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from culsma.common.diagnostics import Diagnostic
-from culsma.driver.base import Driver
+from culsma.driver.interface import Driver, PreparedStepDriver, DriverCapabilities, DriverResult
 from culsma.pipeline.plan_nodes import PlanProgram, PlanStep, ProtocolPlan
 from culsma.runtime.event_log import EventLog
+from culsma.runtime.context.control_flow import RepeatPosition
+from culsma.driver.interface import PreparedDriverStep, PreparedExecutionGroup
 from culsma.runtime.material.compute import MaterialCompute
 from culsma.runtime.material.result import MaterialUpdateResult
 from culsma.runtime.state import RuntimeState
@@ -26,7 +29,7 @@ MATERIAL_BOOTSTRAP_OPS = {
 @dataclass
 class RuntimeSession:
     plan: PlanProgram
-    driver: Driver
+    driver: Driver | PreparedStepDriver
     state: RuntimeState
     diagnostics: list[Diagnostic]
     event_log: EventLog
@@ -51,6 +54,9 @@ class RuntimeSession:
     material_accounting: Any = None
     finalizer: Any = None
     constraint_checker: Any = None
+    waiting: bool = False
+    pending_request: PreparedDriverStep | PreparedExecutionGroup | RepeatPosition | None = None
+    capabilities: DriverCapabilities = field(default_factory=DriverCapabilities)
 
     def preflight_material_step(self, step: PlanStep) -> MaterialUpdateResult | None:
         """Compute a candidate material result without committing session state."""
@@ -98,9 +104,34 @@ class RuntimeSession:
     def mark_running(self, step: PlanStep) -> None:
         self.state.step_status[step.step_id] = "running"
         payload = {"op": step.op}
+        if self.capabilities.projection_only:
+            payload["projection_only"] = True
         if step.gate is not None:
             payload["gate"] = step.gate
         self.event_log.emit("STEP_STARTED", step.step_id, payload=payload, span=step.span)
+
+    def record_driver_waiting(self, step: PlanStep, result: DriverResult) -> None:
+        evidence = {"driver_code": result.code, "driver_status": result.status.value,
+                    "driver_payload": deepcopy(result.payload)}
+        if result.error is not None:
+            evidence["driver_error"] = asdict(result.error)
+            self.emit_diagnostic(Diagnostic(
+                "RT_DRIVER_UNCONFIRMED",
+                f"Step '{step.step_id}' awaits confirmation ({result.error.code}).",
+                step.span, node_id=step.step_id,
+            ))
+        self.record_waiting(step, **evidence)
+
+    def record_waiting(self, step: PlanStep, **evidence: Any) -> None:
+        """Suspend scheduling while keeping the unstarted suffix intact."""
+        self.waiting = True
+        self.state.step_status[step.step_id] = "waiting"
+        history = {"step_id": step.step_id, "status": "waiting"}
+        if "driver_status" in evidence:
+            history["driver_status"] = evidence["driver_status"]
+        self.state.history.append(history)
+        pending = [key for key, status in self.state.step_status.items() if status == "pending"]
+        self.event_log.emit("STEP_WAITING", step.step_id, payload={**evidence, "pending": pending}, span=step.span)
 
     def record_completed(
         self,

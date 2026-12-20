@@ -2,8 +2,7 @@
 
 import pytest
 
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -51,7 +50,7 @@ def container_by_label(result, label):
     )
 
 
-@pytest.mark.parametrize("driver_type", [HumanDriver, RobotDriver])
+@pytest.mark.parametrize("driver_type", [StepRecorder, PreparedRecorder])
 @pytest.mark.parametrize("form", ["trailing", "block"])
 @pytest.mark.parametrize("selection,moved", [("source:150uL", 150), ("source", 200)])
 def test_spread_is_delivered_to_driver_and_preserves_transfer_amount(
@@ -76,14 +75,10 @@ def test_spread_is_delivered_to_driver_and_preserves_transfer_amount(
     assert container_by_label(result, "TargetSurface")["components"]["BUFFER"] == moved
 
     payload, = transfer_payloads(result)
-    if driver_type is HumanDriver:
-        assert any("evenly across the receiving surface" in line for line in payload["instruction"]["details"])
-    else:
-        assert payload["binding"]["requirement_flags"] == ["spread"]
-        assert payload["binding"]["action"] == "material.transfer"
+    assert payload["gate"]["constraint"]["requirements"] == ["spread"]
 
 
-@pytest.mark.parametrize("driver_type", [HumanDriver, RobotDriver])
+@pytest.mark.parametrize("driver_type", [StepRecorder, PreparedRecorder])
 def test_driver_without_spread_support_fails_before_moving_material(driver_type):
     plan = build_plan("target << [source:150uL] with constraint(spread);")
     result = run(plan=plan, driver=driver_type(supported_requirements={"aseptic"}))
@@ -101,14 +96,12 @@ def test_spread_combines_with_aseptic():
     )
     result = run(
         plan=plan,
-        driver=HumanDriver(supported_requirements={"spread", "aseptic"}),
+        driver=StepRecorder(supported_requirements={"spread", "aseptic"}),
     )
 
     assert result.ok, result.diagnostics
     payload, = transfer_payloads(result)
-    details = payload["instruction"]["details"]
-    assert any("evenly across the receiving surface" in line for line in details)
-    assert any("aseptic" in line for line in details)
+    assert payload["gate"]["constraint"]["requirements"] == ["spread", "aseptic"]
 
 
 def test_spread_rejects_a_known_non_surface_target():

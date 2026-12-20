@@ -42,7 +42,7 @@ from LabWord naming. Its source and VSIX releases are maintained in the
 src/culsma/parser/    grammar, AST, and source loading
 src/culsma/pipeline/  compile, validate, typecheck, and plan lowering
 src/culsma/runtime/   execution state, events, and material compute
-src/culsma/driver/    backend boundary and concrete drivers
+src/culsma/driver/    execution contracts, plugin discovery and simulation stub
 src/culsma/stdlib/    bundled standard-library source
 tests/                regression and runtime tests
 benchmarks/           workflow benchmarks and reproduction tools
@@ -130,11 +130,23 @@ If you are running from a source checkout without the console entrypoint on
 python -m culsma /tmp/culsma-smoke.culs
 ```
 
-You can also replay a saved run artifact:
+## Driver receipts
 
-```bash
-culsma replay --run-json tmp/run/run.json --out tmp/replayed_state.json
-```
+Step adapters use [the driver interface](src/culsma/driver/interface). Return
+`DriverResult` with an explicit `ExecutionStatus` for asynchronous work.
+Keep backend evidence in `payload`. Only a confirmed completion commits the
+step's effects. A synchronous adapter can still return a result with just
+`ok`, `code` and `payload` when the outcome is final.
+
+| Runtime event field | Meaning |
+| --- | --- |
+| `step_id`, `span` | Plan step and source location when available. |
+| `payload.driver_status`, `payload.driver_code` | Normalized outcome and result code for a driver reply. |
+| `payload.driver_error` | Error code, phase, severity and optional retry advice. |
+| `payload.driver_payload` | Supporting data, including any backend evidence references. |
+
+A failed capability check prevents dispatch. A `STEP_WAITING` event
+preserves the pending steps. A retry suggestion never triggers a retry.
 
 ## Run Tests
 

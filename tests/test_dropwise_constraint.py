@@ -2,8 +2,7 @@
 
 import pytest
 
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -47,7 +46,7 @@ def container_by_label(result, label):
                 if container.get('metadata', {}).get('label') == label)
 
 
-@pytest.mark.parametrize('driver_type', [HumanDriver, RobotDriver])
+@pytest.mark.parametrize('driver_type', [StepRecorder, PreparedRecorder])
 @pytest.mark.parametrize('form', ['trailing', 'block'])
 @pytest.mark.parametrize('selection,moved', [('source:150uL', 150), ('source', 200)])
 def test_dropwise_is_delivered_to_driver_and_preserves_transfer_amount(driver_type, form, selection, moved):
@@ -64,14 +63,10 @@ def test_dropwise_is_delivered_to_driver_and_preserves_transfer_amount(driver_ty
     assert container_by_label(result, 'Target')['volume_uL'] == moved
     assert container_by_label(result, 'Target')['components']['BUFFER'] == moved
     payload, = transfer_payloads(result)
-    if driver_type is HumanDriver:
-        assert any('drop by drop' in line for line in payload['instruction']['details'])
-    else:
-        assert payload['binding']['requirement_flags'] == ['dropwise']
-        assert payload['binding']['action'] == 'material.transfer'
+    assert payload["gate"]["constraint"]["requirements"] == ["dropwise"]
 
 
-@pytest.mark.parametrize('driver_type', [HumanDriver, RobotDriver])
+@pytest.mark.parametrize('driver_type', [StepRecorder, PreparedRecorder])
 def test_driver_without_dropwise_support_fails_before_moving_material(driver_type):
     plan = build_plan('target << [source:150uL] with constraint(dropwise);')
     result = run(plan=plan, driver=driver_type(supported_requirements={'gentle'}))
@@ -90,15 +85,11 @@ def test_dropwise_combines_with_gentle_and_does_not_leak_outside_scope():
         }
         target << [source:50uL];
     ''')
-    result = run(plan=plan, driver=HumanDriver(supported_requirements={'gentle', 'dropwise'}))
+    result = run(plan=plan, driver=StepRecorder(supported_requirements={'gentle', 'dropwise'}))
     assert result.ok, result.diagnostics
     payloads = transfer_payloads(result)
-    notes = [p['instruction']['details'] for p in payloads]
-    assert any('drop by drop' in line for line in notes[0])
-    assert any('Handle gently' in line for line in notes[0])
-    assert not any('drop by drop' in line for line in notes[1])
-    assert any('Handle gently' in line for line in notes[1])
-    assert not any('drop by drop' in line or 'Handle gently' in line for line in notes[2])
+    requirements = [p['gate'].get('constraint', {}).get('requirements', []) for p in payloads]
+    assert requirements == [['gentle', 'dropwise'], ['gentle'], []]
     assert container_by_label(result, 'Target')['volume_uL'] == 150
 
 

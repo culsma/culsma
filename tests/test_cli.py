@@ -834,6 +834,23 @@ def test_cli_run_writes_debug_artifacts_only_when_requested(tmp_path, monkeypatc
     assert {path.name for path in artifacts_dir.iterdir()} == expected
 
 
+def test_cli_replay_help_remains_available_by_explicit_request(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["culsma", "--help"])
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "run" in help_text
+    assert "replay" not in help_text
+
+    monkeypatch.setattr(sys, "argv", ["culsma", "replay", "--help"])
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--run-json" in help_text and "--out" in help_text
+
+
 def test_cli_replay_reconstructs_state_from_explicit_run_artifact(tmp_path, monkeypatch, capsys):
     source = _write_smoke_source(tmp_path)
     artifacts_dir = tmp_path / "artifacts"

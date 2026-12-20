@@ -1,12 +1,12 @@
 """Non-fractionating centrifuge handling through the agitation operator."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from culsma.cli import execute_pipeline
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from culsma.driver.stub import StubDriver
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -114,18 +114,18 @@ def test_shake_motion_still_reports_a_conflicting_centrifuge_drive():
     )
 
 
-def test_centrifuge_driver_projection_identifies_nonseparating_centrifuge_action():
+def test_driver_receives_centrifuge_as_agitation():
     compiled = compile_ast(resolve_program(parse(
         f'protocol T {{ let dna_tube=tube(label="DNAInput"); {CENTRIFUGE} }}'
     )).prepared_program)
     plan = lower_ir_to_plan(compiled.ir, analysis=compiled.analysis)
     assert not plan.diagnostics
 
-    human = run(plan=plan, driver=HumanDriver())
-    robot = run(plan=plan, driver=RobotDriver())
-    assert human.ok and robot.ok
-    human_spin = next(event for event in human.events if event.kind == "STEP_COMPLETED" and event.payload["driver_payload"].get("op") == "agit")
-    robot_spin = next(event for event in robot.events if event.kind == "STEP_COMPLETED" and event.payload["driver_payload"].get("op") == "agit")
-    assert human_spin.payload["driver_payload"]["instruction"]["title"] == "Centrifuge Step"
-    assert human_spin.payload["driver_payload"]["instruction_packet"]["section"]["title"] == "Material Handling"
-    assert robot_spin.payload["driver_payload"]["binding"]["action"] == "device.centrifuge.run"
+    driver = StubDriver()
+    driver.execute = Mock(wraps=driver.execute)
+    result = run(plan=plan, driver=driver)
+    assert result.ok, result.diagnostics
+    actions = [call.args[0] for call in driver.execute.call_args_list]
+    spin, = [step for step in actions if step.op == "agit"]
+    assert spin.args["mode"] == "centrifuge"
+    assert all(step.op != "sep" for step in actions)

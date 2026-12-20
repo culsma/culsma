@@ -14,6 +14,8 @@ class RuntimeFinalizer:
         self.report_builder = report_builder or ReportBuilder()
 
     def finalize(self, session: RuntimeSession, *, aborted_due_to_error: bool) -> None:
+        if session.waiting:
+            return  # Suspension neither closes scopes nor produces final protocol outputs.
         ended = {scope for step in session.step_by_id.values()
                  for scope in (step.gate or {}).get("separation_scope_ends", [])}
         expire_session_scopes(session, step_id="runtime::finalize", ended=ended)

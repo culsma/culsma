@@ -24,8 +24,20 @@ def replay_events(events: list[RuntimeEvent] | list[dict[str, Any]]) -> RuntimeS
             continue
 
         if event.kind == "STEP_STARTED":
+            if event.payload.get("projection_only") is True:
+                state.artifacts["projection_only"] = True
             state.step_status[step_id] = "running"
             state.history.append({"step_id": step_id, "status": "running"})
+            continue
+
+        if event.kind == "STEP_WAITING":
+            state.step_status[step_id] = "waiting"
+            for pending in event.payload.get("pending", ()):
+                state.step_status.setdefault(pending, "pending")
+            history = {"step_id": step_id, "status": "waiting"}
+            if "driver_status" in event.payload:
+                history["driver_status"] = event.payload["driver_status"]
+            state.history.append(history)
             continue
 
         if event.kind == "STEP_COMPLETED":

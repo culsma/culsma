@@ -116,14 +116,70 @@ def test_completion_failure_delegates_other_operations():
     assert calls == [operation]
 
 
+def run_confirmation_loss(tmp_path, standalone):
+    """Reuse the frozen paper injector without changing its manifest or terminal-failure verifier."""
+    from culsma_opentrons.plugin import SimulatorSessionFactory
+    checks = load_verifier()
+
+    class FailureSessions(SimulatorSessionFactory):
+        def create(self, config, artifacts_dir, **kwargs):
+            session = super().create(config, artifacts_dir, **kwargs)
+            session.backend.run_prepared = checks.CompletionFailure(session.backend.run_prepared).run_prepared
+            return session
+
+    source, deck = checks.prepare_inputs(CASE, tmp_path / "inputs", "failure")
+    request = ProgramExecutionRequest((source,), "opentrons-simulator", deck, tmp_path)
+    result = standalone.StandaloneProgramExecutor(FailureSessions()).execute(request)
+    write_run_artifacts(result, tmp_path)
+
+
+def verify_confirmation_loss(artifacts):
+    """Current hosts suspend on missing confirmation. The paper's pinned pair reported failure."""
+    checks = load_verifier()
+    run = json.loads((artifacts / "run.json").read_text())
+    if any(e["kind"] == "STEP_FAILED" for e in run["events"]):
+        return checks.verify_interfaces(artifacts, "failure")
+    summary = json.loads((artifacts / "summary.json").read_text())
+    assert not summary["runtime_ok"] and summary["device_execution_started"] and summary["device_preflight_ok"]
+    event, = (e for e in run["events"] if e["kind"] == "STEP_WAITING")
+    assert event["step_id"] == checks.FAULT_STEP and event["span"]
+    assert any(d["node_id"] == checks.FAULT_STEP and d["span"] == event["span"]
+               and d["code"] == "RT_DRIVER_UNCONFIRMED" for d in run["diagnostics"])
+    payload = event["payload"]
+    assert payload["driver_status"] == "unknown" and payload["driver_code"] == "DRV_OT_EXECUTION_UNKNOWN"
+    assert payload["driver_error"]["retryable"] is False and payload["driver_payload"]["retry_safe"] is False
+    fault = payload["driver_payload"]["faults"][0]
+    assert fault["execution_state"] == "unknown" and fault["native_details"]["message"] == checks.FAULT_MESSAGE
+    plan = json.loads((artifacts / "plan.json").read_text())
+    ids = [s["step_id"] for p in plan["plans"] for s in p["steps"]]
+    remaining = ids[ids.index(checks.FAULT_STEP) + 1:]
+    state = run["state"]
+    assert state["step_status"][checks.FAULT_STEP] == "waiting"
+    if not remaining or any(state["step_status"][key] != "pending" for key in remaining):
+        raise ValueError("Unstarted steps must remain pending")
+    receipts = state["artifacts"]["device_execution"]["receipts"]
+    assert not any(r.get("step_id") in remaining for r in receipts)
+    # A preceding labware move shares the source step and can have completed.
+    transfers = [r for r in receipts if r.get("step_id") == checks.FAULT_STEP and r["operation_kind"] == "transfer"]
+    assert len(transfers) == 1 and transfers[0]["outcome"] == "unknown"
+    volumes = {c["metadata"]["allocation_name"]: c["volume_uL"]
+               for c in state["artifacts"]["material_state"]["containers"].values()}
+    assert volumes["processing_well"] == 200 and volumes["collected_supernatant"] == 0
+    return {"ok": True}
+
+
 @pytest.mark.parametrize('scenario', ['constraints', 'missing-method', 'failure'])
 def test_continuous_interface_evidence_and_tamper_detection(tmp_path, scenario):
     checks = load_interface_checks()
-    pytest.importorskip("culsma_opentrons.standalone")
+    standalone = pytest.importorskip("culsma_opentrons.standalone")
     artifacts = tmp_path / "run"
-    checks.run_scenario(CASE, scenario, artifacts)
-    verifier = load_verifier()
-    assert verifier.verify_interfaces(artifacts, scenario)['ok']
+    if scenario == "failure":
+        run_confirmation_loss(artifacts, standalone)
+        verify = verify_confirmation_loss
+    else:
+        checks.run_scenario(CASE, scenario, artifacts)
+        verify = lambda directory: checks.verify_interfaces(directory, scenario)
+    assert verify(artifacts)['ok']
     path = artifacts / 'run.json'
     run = json.loads(path.read_text())
     if scenario == 'constraints':
@@ -135,7 +191,7 @@ def test_continuous_interface_evidence_and_tamper_detection(tmp_path, scenario):
         next(e for e in run['events'] if e['kind'] == 'STEP_FAILED')['payload']['driver_code'] = 'UNRELATED'
     path.write_text(json.dumps(run))
     with pytest.raises(ValueError):
-        verifier.verify_interfaces(artifacts, scenario)
+        verify(artifacts)
 
 
 def test_retained_check_detects_changed_inputs(tmp_path):

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from culsma.common.diagnostics import Diagnostic
-from culsma.driver.base import Driver
+from culsma.driver.interface import Driver, PreparedStepDriver, DriverCapabilities, ProjectionBinding
 from culsma.domains.constraints.execution import RuntimeConstraintValidator
 from culsma.pipeline.plan_nodes import PlanProgram, PlanStep, ProtocolPlan, PlanStepTree
 from culsma.scientific_model import (
@@ -15,6 +15,8 @@ from culsma.scientific_model import (
     create_default_scientific_model_resolver,
 )
 from culsma.runtime.event_log import EventLog, RuntimeEvent
+from culsma.runtime.context.control_flow import RepeatPosition, SuspendedExecution
+from culsma.driver.interface import DriverResult, GroupDriverResult, PreparedExecutionGroup
 from culsma.runtime.finalize import RuntimeFinalizer
 from culsma.runtime.gates import GateEvaluator
 from culsma.runtime.material.accounting import MaterialAccounting, MaterialAccountingRecorder
@@ -24,6 +26,7 @@ from culsma.runtime.protocol_outputs import ProtocolOutputRecorder
 from culsma.runtime.references import RefReuseDecider
 from culsma.runtime.session import RuntimeSession
 from culsma.runtime.state import RuntimeState, init_state
+from culsma.runtime.user_result import build_unexecuted_report
 from culsma.runtime.steps import RuntimeStepDispatcher
 from culsma.runtime.values import RuntimeValueResolver
 
@@ -35,6 +38,10 @@ class RunResult:
     diagnostics: list[Diagnostic] = field(default_factory=list)
     user_result: dict[str, Any] | None = None
     material_accounting: MaterialAccounting | None = None
+
+    @property
+    def awaiting_host(self) -> str | None:
+        return self.state.awaiting_host
 
     @property
     def ok(self) -> bool:
@@ -49,7 +56,7 @@ class RunResult:
 
 def run(
     plan: PlanProgram,
-    driver: Driver,
+    driver: Driver | PreparedStepDriver,
     state: RuntimeState | None = None,
     max_scheduler_rounds: int | None = None,
     on_error: str = "abort",
@@ -90,13 +97,90 @@ class RuntimeExecutor:
         self,
         *,
         plan: PlanProgram,
-        driver: Driver,
+        driver: Driver | PreparedStepDriver,
         runtime_state: RuntimeState,
         diagnostics: list[Diagnostic],
         initial_material_state: dict[str, Any] | None,
         scientific_model: ScientificModelResolver,
     ) -> RunResult:
-        log = EventLog()
+        capabilities = DriverCapabilities.resolve(driver)
+        if capabilities.projection_only:
+            runtime_state = deepcopy(runtime_state)
+            runtime_state.artifacts["projection_only"] = True
+            if isinstance(driver, ProjectionBinding):
+                driver.bind_projection(runtime_state)
+        elif runtime_state.artifacts.get("projection_only") and "completed" in runtime_state.step_status.values():
+            # A preview can contain completed steps whose effects never took place.
+            diagnostics = [*diagnostics, Diagnostic(
+                "RT_PROJECTION_STATE", "Use the original execution state to run a projected plan.", plan.span,
+            )]
+            report = build_unexecuted_report(
+                ok=False, diagnostics=diagnostics, state=runtime_state, plan=plan,
+                initial_material_state=initial_material_state,
+            )
+            return RunResult(state=runtime_state, diagnostics=diagnostics, user_result=report)
+        return self._execute(plan, driver, runtime_state, diagnostics, initial_material_state,
+                             scientific_model, capabilities)
+
+    @classmethod
+    def resume(cls, state: RuntimeState, driver: Driver | PreparedStepDriver, *,
+               step_id: str, receipt: DriverResult | GroupDriverResult,
+               scientific_model: ScientificModelResolver | None = None) -> RunResult:
+        """Apply one confirmed reply and run until the next handoff or completion."""
+        capabilities = DriverCapabilities.resolve(driver)
+        frame = state.continuation
+        if frame is None or not step_id or state.awaiting_host != step_id:
+            raise ValueError("RT_RESUME_STEP_MISMATCH")
+        if state.artifacts.get("projection_only") and not capabilities.projection_only:
+            raise ValueError("RT_PROJECTION_STATE")
+        request = frame.request
+        while isinstance(request, RepeatPosition):
+            request = request.child.request
+        if isinstance(request, PreparedExecutionGroup):
+            if (not isinstance(receipt, GroupDriverResult) or not receipt.matches(request)
+                    or receipt.handoff is not None):
+                raise ValueError("RT_GROUP_RESULT_INVALID")
+            replies = zip(request.member_ids, receipt.results, strict=True)
+        else:
+            if not isinstance(receipt, DriverResult):
+                raise ValueError("RT_RESUME_RESULT_INVALID")
+            replies = [(step_id, receipt)]
+        for identity, response in replies:
+            if response.for_step(identity, projection_only=capabilities.projection_only).status.unresolved:
+                raise ValueError("RT_RESUME_RESULT_UNCONFIRMED")
+
+        # A caller may still need the old snapshot for reconciliation or a preview.
+        state = deepcopy(state)
+        frame, state.continuation = state.continuation, None
+        if capabilities.projection_only:
+            state.artifacts["projection_only"] = True
+            if isinstance(driver, ProjectionBinding):
+                driver.bind_projection(state)
+        while state.history and state.history[-1].get("status") == "waiting":
+            state.history.pop()
+        return cls(on_error=frame.on_error)._execute(
+            frame.plan, driver, state, frame.diagnostics, frame.initial_material_state,
+            scientific_model if scientific_model is not None else create_default_scientific_model_resolver(),
+            capabilities, frame=frame, receipt=deepcopy(receipt),
+        )
+
+    @classmethod
+    def execute_iteration(cls, plan: PlanProgram, parent: RuntimeSession, *, frame=None, receipt=None) -> RunResult:
+        """Repeat bodies share their parent's state and execution contract."""
+        initial = parent.state.artifacts.get("material_state")
+        return cls(on_error=parent.on_error)._execute(
+            plan, parent.driver, parent.state, list(plan.diagnostics),
+            frame.initial_material_state if frame else deepcopy(initial) if isinstance(initial, dict) else None,
+            parent.material_compute.scientific_model, parent.capabilities, frame=frame, receipt=receipt,
+        )
+
+    def _execute(
+        self, plan: PlanProgram, driver: Driver | PreparedStepDriver, runtime_state: RuntimeState,
+        diagnostics: list[Diagnostic], initial_material_state: dict[str, Any] | None,
+        scientific_model: ScientificModelResolver, capabilities: DriverCapabilities,
+        *, frame: SuspendedExecution | None = None, receipt=None,
+    ) -> RunResult:
+        log = EventLog(frame.events if frame else None)
         steps = [step for protocol in plan.plans for step in protocol.steps]
         all_steps = PlanStepTree.walk(steps)
         for step in all_steps:
@@ -119,7 +203,7 @@ class RuntimeExecutor:
         observation_recorder = ObservationRecorder()
         protocol_output_recorder = ProtocolOutputRecorder()
         material_accounting_recorder = MaterialAccountingRecorder()
-        material_accounting = material_accounting_recorder.initialize(initial_material_state)
+        material_accounting = frame.accounting if frame else material_accounting_recorder.initialize(initial_material_state)
         finalizer = RuntimeFinalizer()
         ref_groups = ref_reuse_decider.build_groups(PlanStepTree.leaves(steps))
         ref_groups_by_first = {group.first_step_id: group for group in ref_groups.values()}
@@ -129,6 +213,7 @@ class RuntimeExecutor:
         session = RuntimeSession(
             plan=plan,
             driver=driver,
+            capabilities=capabilities,
             state=runtime_state,
             diagnostics=diagnostics,
             event_log=log,
@@ -139,6 +224,7 @@ class RuntimeExecutor:
             ref_groups=ref_groups,
             ref_groups_by_first=ref_groups_by_first,
             ref_cache=ref_cache,
+            ref_pending_updates=frame.reference_updates if frame else {},
             material_compute=material_compute,
             initial_material_state=initial_material_state,
             on_error=self.on_error,
@@ -157,7 +243,17 @@ class RuntimeExecutor:
         max_rounds = self.max_scheduler_rounds if self.max_scheduler_rounds is not None else max(1, len(steps) * 2 + 4)
         scheduler_round = 0
         aborted_due_to_error = False
-        made_progress = True
+        start = 0
+        if frame is not None:
+            position = frame.position
+            if (not 0 <= position < len(ordered_steps) or ordered_steps[position].step_id != frame.step_id
+                    or runtime_state.step_status.get(frame.step_id) != "waiting"):
+                raise ValueError("RT_RESUME_POSITION_INVALID")
+            aborted_due_to_error = dispatcher.resume(ordered_steps[position], session, frame.request, receipt)
+            start = position + 1
+        else:
+            session.waiting = any(runtime_state.step_status[s.step_id] == "waiting" for s in steps)
+        made_progress = not session.waiting
 
         while made_progress and not aborted_due_to_error:
             scheduler_round += 1
@@ -172,19 +268,34 @@ class RuntimeExecutor:
                 )
                 break
 
-            made_progress = False
-            for step in ordered_steps:
+            made_progress = start > 0
+            remaining = range(start, len(ordered_steps))
+            start = 0
+            for position in remaining:
+                step = ordered_steps[position]
                 status = runtime_state.step_status.get(step.step_id)
                 if status != "pending":
                     continue
                 if not _deps_satisfied(step, runtime_state):
                     continue
                 aborted_step = dispatcher.dispatch(step, session)
+                if session.waiting:
+                    made_progress = False
+                    break
                 made_progress = True
                 if aborted_step:
                     aborted_due_to_error = True
                     break
 
+        if session.pending_request is not None:
+            # The transient waiting events belong to the suspended view only.
+            end = len(log.events)
+            while end and log.events[end - 1].kind == "STEP_WAITING":
+                end -= 1
+            runtime_state.continuation = SuspendedExecution(
+                deepcopy(plan), ordered_steps[position].step_id, position, session.pending_request,
+                log.events[:end], list(session.diagnostics), initial_material_state,
+                material_accounting, session.ref_pending_updates, self.on_error)
         finalizer.finalize(session, aborted_due_to_error=aborted_due_to_error)
         events = list(log.events)
         result = RunResult(state=runtime_state, events=events, diagnostics=session.diagnostics)

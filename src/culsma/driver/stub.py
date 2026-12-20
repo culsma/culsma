@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from culsma.driver.base import DriverCapabilityResult, DriverResult
+from culsma.domains.environment import EnvironmentValueError
 from culsma.domains.medium import MediumPhase
-from culsma.driver.framework.capability import CapabilityPolicy
+from culsma.driver.interface import DriverCapabilityResult, DriverResult
+from culsma.pipeline.medium_boundary import resolve_medium
 from culsma.pipeline.plan_nodes import PlanStep
 
 
@@ -26,11 +27,35 @@ class StubDriver:
         self.supported_medium_phases = frozenset(self.supported_medium_phases)
 
     def check(self, step: PlanStep) -> DriverCapabilityResult:
-        return CapabilityPolicy(
-            supported_requirements=self.supported_requirements,
-            supported_constraint_option_keys=self.supported_constraint_option_keys,
-            supported_medium_phases=self.supported_medium_phases,
-        ).evaluate(step)
+        """Simulate only the limits specified by the caller, including custom options."""
+        gate = step.gate or {}
+        identity = {"step_id": step.step_id, "op": step.op}
+        for layer in (gate, *gate.get("env_layers", ())):
+            env = layer.get("env", {})
+            if "medium" not in env:
+                continue
+            try:
+                phase = resolve_medium(env).phase
+            except EnvironmentValueError:
+                return DriverCapabilityResult(False, "DRV_REQ_UNSUPPORTED", ("medium",))
+            if phase not in self.supported_medium_phases:
+                return DriverCapabilityResult(False, "DRV_REQ_UNSUPPORTED", ("medium",),
+                                              payload={**identity, "medium": env["medium"]})
+
+        constraint = gate.get("constraint")
+        payload = {**identity, "constraint": constraint}
+        if constraint and self.supported_requirements is not None:
+            missing = tuple(name for name in constraint.get("requirements", ())
+                            if name not in self.supported_requirements)
+            if missing:
+                return DriverCapabilityResult(False, "DRV_REQ_UNSUPPORTED", missing, payload=payload)
+        if constraint and self.supported_constraint_option_keys is not None:
+            missing = tuple(key for key in constraint.get("options", {})
+                            if key not in self.supported_constraint_option_keys)
+            if missing:
+                return DriverCapabilityResult(False, "DRV_REQ_OPTION_UNSUPPORTED",
+                                              unsupported_constraint_options=missing, payload=payload)
+        return DriverCapabilityResult(True, "DRV_REQ_OK", payload=payload)
 
     def execute(self, step: PlanStep) -> DriverResult:
         if step.op in self.non_fatal_fail_ops:

@@ -10,8 +10,7 @@ _metrics = importlib.util.module_from_spec(_metrics_spec)
 _metrics_spec.loader.exec_module(_metrics)
 final_material_records = _metrics.final_material_records
 from culsma.cli import _to_jsonable
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -34,7 +33,7 @@ def execute(driver=None, proceed_immediately=True, **inputs):
     assert typed.ok, typed.diagnostics
     plan = lower_ir_to_plan(typed.ir, analysis=compiled.analysis)
     assert not plan.diagnostics
-    result = run(plan=plan, driver=driver or HumanDriver())
+    result = run(plan=plan, driver=driver or StepRecorder())
     assert result.ok and not result.diagnostics, result.diagnostics
     return result
 
@@ -70,7 +69,7 @@ def assert_stopped(result):
     assert status['storage_complete'] is False
 
 
-@pytest.mark.parametrize('driver_type', [HumanDriver, RobotDriver])
+@pytest.mark.parametrize('driver_type', [StepRecorder, PreparedRecorder])
 @pytest.mark.parametrize('immediate', [True, False])
 def test_success_preserves_dna_binding_and_counts_returned_physical_tube(driver_type, immediate):
     result = execute(driver_type(), proceed_immediately=immediate)
@@ -176,7 +175,7 @@ def test_each_resuspension_gate_rechecks_after_additional_mixing(check, recovers
 
 @pytest.mark.parametrize('passed', [True, False])
 def test_external_readouts_are_not_overwritten_by_fixture_defaults(passed):
-    driver = HumanDriver(op_payloads={
+    driver = StepRecorder(op_payloads={
         'phy': {'result': {'passed': passed}},
         'img': {'result': {'precipitate_present': False, 'supernatant_clear': True, 'beads_suspended': True}},
     })

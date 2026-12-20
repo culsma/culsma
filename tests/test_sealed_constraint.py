@@ -4,8 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -47,7 +46,7 @@ def completed_env_holds(result):
     ]
 
 
-@pytest.mark.parametrize("driver_type", [HumanDriver, RobotDriver])
+@pytest.mark.parametrize("driver_type", [StepRecorder, PreparedRecorder])
 def test_sealed_reaches_environment_hold_driver(driver_type):
     plan = build_sealed_plan('''
   with constraint(sealed) {
@@ -63,14 +62,10 @@ def test_sealed_reaches_environment_hold_driver(driver_type):
     result = run(plan=plan, driver=driver_type(supported_requirements={"sealed"}))
     assert result.ok, result.diagnostics
     payload, = completed_env_holds(result)
-    if driver_type is HumanDriver:
-        assert "Keep the target sealed throughout the hold." in payload["instruction"]["details"]
-    else:
-        assert payload["binding"]["requirement_flags"] == ["sealed"]
-        assert payload["binding"]["action"] == "environment.hold"
+    assert payload["gate"]["constraint"]["requirements"] == ["sealed"]
 
 
-@pytest.mark.parametrize("driver_type", [HumanDriver, RobotDriver])
+@pytest.mark.parametrize("driver_type", [StepRecorder, PreparedRecorder])
 def test_driver_without_sealed_support_fails_before_hold(driver_type):
     plan = build_sealed_plan('''
   with constraint(sealed) {

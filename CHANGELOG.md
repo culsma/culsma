@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The top-level CLI help now focuses on running programs. Existing
+  `culsma replay` scripts and `culsma replay --help` continue to work.
+
+### Fixed
+
+- Saved execution contexts preserve the identity of language enum values,
+  including registered extensions. A suspended step can resume with its
+  original typed parameters.
+- The runtime now leaves a step waiting when a driver reports that its
+  command is queued, accepted, running, timed out or unconfirmed. It records
+  the evidence without committing the step's effects or starting dependent
+  steps. Replaying those events preserves the waiting state.
+- Command previews use isolated state. A preview cannot mark work as
+  completed in a subsequent execution.
+
+### Added
+
+- `culsma.driver.interface` exposes typed execution outcomes, driver errors
+  and prepared steps. Existing synchronous adapters can still return
+  `DriverResult(ok, code, payload)` without an explicit status.
+- Hosts can save a pending language execution and resume it with a matching
+  receipt. The checkpoint preserves the pending effects and control flow
+  so confirmed steps need not run again.
+
+### Removed
+
+- Retired the example `HumanDriver` and `RobotDriver` adapters and the
+  `culsma.driver.framework` projection package. Step adapters can implement
+  `Driver` or `PreparedStepDriver` from `culsma.driver.interface`. The built-in
+  `StubDriver` remains available for language simulation. The Opentrons
+  plugin still supplies the standalone `--driver opentrons-simulator` entry.
+
 ## 1.0.12 — 2026-12-12
 
 ### Added

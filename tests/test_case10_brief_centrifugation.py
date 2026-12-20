@@ -3,8 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.frontend.resolver import resolve_program
 from culsma.parser.parser import parse
 from culsma.pipeline.compile import compile_ast
@@ -30,7 +29,7 @@ def execute(driver=None, **inputs):
     assert typed.ok, typed.diagnostics
     plan = lower_ir_to_plan(typed.ir, analysis=compiled.analysis)
     assert not plan.diagnostics
-    result = run(plan=plan, driver=driver or HumanDriver())
+    result = run(plan=plan, driver=driver or StepRecorder())
     assert result.ok and not result.diagnostics, result.diagnostics
     return result
 
@@ -63,7 +62,7 @@ def capture_mixing(result):
     settings = []
     for event in completed(result):
         payload = event.payload.get('driver_payload', {})
-        args = payload.get('projection', {}).get('semantic_args', {})
+        args = payload.get('args', {})
         if payload.get('op') == 'agit' and 'rate' in args:
             def quantity(value, unit):
                 if isinstance(value, str):
@@ -75,7 +74,7 @@ def capture_mixing(result):
     return settings
 
 
-@pytest.mark.parametrize('driver_type', [HumanDriver, RobotDriver])
+@pytest.mark.parametrize('driver_type', [StepRecorder, PreparedRecorder])
 def test_brief_spins_preserve_material_and_precede_use(driver_type):
     result = execute(driver_type())
     assert_status(result, True)
@@ -95,11 +94,11 @@ def test_brief_spins_preserve_material_and_precede_use(driver_type):
             drive = delta['partition']['operation_contract']['program_args']['drive']
             assert drive['unit'] == 'g'
             actual.append((after[delta['source']]['metadata']['label'], drive['value']))
-            if driver_type is HumanDriver:
-                instruction = event.payload['driver_payload']['instruction']
-                assert 'centrifuge' in instruction['summary']
-                duration = '8.0s' if drive['value'] == 100 else '5.0s'
-                assert any(f'duration={duration}' in detail for detail in instruction['details'])
+            request = event.payload['driver_payload']
+            assert request['args']['program']['name'] == 'centrifuge_program'
+            duration = request['gate']['env']['duration']
+            assert duration['unit'] == 's'
+            assert duration['value'] == (8 if drive['value'] == 100 else 5)
         if snapshot is not None:
             previous = snapshot
     assert actual == [('BarcodedCDNALysate', 3000), ('CaptureEnhancer', 3000),
@@ -159,7 +158,7 @@ def test_unconfirmed_setup_stops_capture(input_name):
 
 @pytest.mark.parametrize('confirmed', [True, False])
 def test_external_readouts_control_execution_without_fixture_overrides(confirmed):
-    driver = HumanDriver(op_payloads={
+    driver = StepRecorder(op_payloads={
         'phy': {'result': {'confirmed': confirmed}},
         'img': {'result': {'precipitate_present': False, 'beads_suspended': True,
                            'supernatant_clear': True}},

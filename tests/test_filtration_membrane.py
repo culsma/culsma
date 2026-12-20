@@ -2,11 +2,12 @@
 import pytest
 
 from culsma.domains.separation import (
-    FiltrationDrive, FiltrationPairRule, MEMBRANES, MembraneType,
+    FILTRATION_DRIVES, MEMBRANES, FiltrationDrive, FiltrationDriveBase, FiltrationPairRule, MembraneType,
 )
-from culsma.driver.framework.mapping_core import filtration_pair
 from culsma.driver.stub import StubDriver
-from culsma.pipeline.external_boundary import ExternalEnumCodec
+from culsma.pipeline.external_boundary import DEFAULT_EXTERNAL_PARAMETER_NORMALIZER as NORMALIZER, ExternalEnumCodec
+from culsma.runtime.material.args import call_arg_value
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.pipeline.plan import lower_ir_to_plan
 from culsma.runtime.executor import run
 from culsma.scientific_model.material.classification import CalculationGroup
@@ -26,9 +27,8 @@ def test_filter_pair_requires_a_registered_drive(drive):
     program = f'filtration_program(membrane=MembraneType.FILTER_MEMBRANE, drive={drive})'
     _, semantic, _ = compile_source(f'protocol T {{ let p={program}; }}')
     assert "SEM_INVALID_PROGRAM_ARG_VALUE" in {d.code for d in semantic.diagnostics}
-    assert filtration_pair({"membrane": "filter", "drive": "historical_label"}) == (
-        MembraneType.FILTER_MEMBRANE, None
-    )
+    value = NORMALIZER.resolve_member("historical_label", FILTRATION_DRIVES).value
+    assert not isinstance(value, FiltrationDriveBase)
 
 
 @pytest.mark.parametrize("medium", MembraneType)
@@ -88,8 +88,9 @@ def test_bound_and_replayed_membrane_is_validated(medium):
 
 def test_surface_release_uses_the_same_identity_for_typed_and_old_inputs():
     expected = (MembraneType.CONTAINER_SURFACE, FiltrationDrive.CELL_LIFTER)
-    assert filtration_pair({"membrane": expected[0], "drive": expected[1]}) == expected
-    assert filtration_pair({"membrane": "well_surface", "drive": "cell_lifter"}) == expected
+    for medium, drive in (expected, ("well_surface", "cell_lifter")):
+        assert NORMALIZER.resolve_member(medium, MEMBRANES).value is expected[0]
+        assert NORMALIZER.resolve_member(drive, FILTRATION_DRIVES).value is expected[1]
     assert MEMBRANES.decode("adherent_cell_surface") is MembraneType.CONTAINER_SURFACE
     assert MEMBRANES.decode("gel_retention") is MembraneType.GEL_MATRIX
 
@@ -177,26 +178,21 @@ def test_typed_gel_matrix_removes_mobile_bath_without_authored_ratios():
     assert retentate["components"] == {"BUFFER": 0.0}
 
 
-@pytest.mark.parametrize("medium,drive,tool,action,summary", [
-    ("CONTAINER_SURFACE", "ASPIRATION", "manual aspiration workflow", "material.separate", "surface-bound"),
-    ("GEL_MATRIX", "ASPIRATION", "manual aspiration workflow", "material.separate", "gel bath"),
-    ("CONTAINER_SURFACE", "CELL_LIFTER", "cell lifter", "material.separate.surface_release", "cell lifter"),
-    ("FILTER_MEMBRANE", "PRESSURE", "manual filtration workflow", "device.filter.run", "filter membrane"),
-])
-def test_driver_projections_respect_filtration_medium(medium, drive, tool, action, summary):
-    from culsma.driver.human import HumanDriver
-    from culsma.driver.robot import RobotDriver
-
+@pytest.mark.parametrize("driver_type", [StepRecorder, PreparedRecorder])
+@pytest.mark.parametrize("medium,drive", sorted(VALID_PAIRS))
+def test_driver_request_preserves_filtration_pair(driver_type, medium, drive):
     plan = checked_plan(f'''protocol T {{
       let input=tube();
       let split=sep(sample=input, program=filtration_program(
         membrane=MembraneType.{medium}, drive=FiltrationDrive.{drive}));
     }}''')
-    step = plan.plans[0].steps[-1]
-    human = HumanDriver().project_step(step)
-    assert human.binding["tool_label"] == tool
-    assert summary in human.summary
-    assert RobotDriver().project_step(step).binding["action"] == action
+    result = run(plan, driver_type())
+    assert result.ok, result.diagnostics
+    request, = [e.payload["driver_payload"] for e in result.events
+                if e.kind == "STEP_COMPLETED" and e.payload.get("driver_payload", {}).get("op") == "sep"]
+    program = request["args"]["program"]
+    assert NORMALIZER.resolve_member(call_arg_value(program, "membrane"), MEMBRANES).value is MembraneType[medium]
+    assert NORMALIZER.resolve_member(call_arg_value(program, "drive"), FILTRATION_DRIVES).value is FiltrationDrive[drive]
 
 
 @pytest.mark.parametrize("medium,accepted", [

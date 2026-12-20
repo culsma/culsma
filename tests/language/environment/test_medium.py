@@ -203,13 +203,18 @@ def test_medium_json_plan_roundtrip(build_plan):
     assert result.ok, result.diagnostics
 
 
-def test_no_implicit_driver_medium_support():
-    from culsma.driver.framework.capability import CapabilityPolicy
+@pytest.mark.parametrize("nested", [False, True])
+def test_stub_checks_explicit_medium_at_each_scope(nested):
     from culsma.pipeline.plan_nodes import PlanStep
     medium = encode_descriptor(LiquidMedium(source='bath'))
-    step = PlanStep(step_id='test', op='env_hold', args={}, deps=[], gate={'env': {'medium': medium}})
-    assert not CapabilityPolicy().evaluate(step).ok
-    assert CapabilityPolicy(supported_medium_phases=frozenset({MediumPhase.LIQUID})).evaluate(step).ok
+    gate = {'env': {'medium': medium}}
+    if nested:
+        gate = {'env_layers': [gate, {'env': {}}], 'env': {}}
+    step = PlanStep(step_id='test', op='env_hold', args={}, deps=[], gate=gate)
+    rejected = StubDriver(supported_medium_phases=frozenset()).check(step)
+    assert not rejected.ok and rejected.unsupported_requirements == ('medium',)
+    assert StubDriver(supported_medium_phases=frozenset({MediumPhase.LIQUID})).check(step).ok
+    assert StubDriver().check(step).ok
 
 
 def test_partial_composition_and_legacy_modifiers_cannot_overfill():
@@ -302,7 +307,6 @@ def test_medium_source_options_require_enum_members(compile_source, basis, cover
 
 def test_medium_phase_and_driver_options_are_typed():
     from enum import StrEnum
-    from culsma.driver.framework.capability import CapabilityPolicy
 
     class OtherPhase(StrEnum):
         GAS = 'gas'
@@ -314,8 +318,6 @@ def test_medium_phase_and_driver_options_are_typed():
             phase = invalid
         with pytest.raises(ValueError, match='MediumPhase'):
             InvalidMedium(source='source')
-        with pytest.raises(TypeError, match='MediumPhase'):
-            CapabilityPolicy(supported_medium_phases={invalid})
         with pytest.raises(TypeError, match='MediumPhase'):
             StubDriver(supported_medium_phases={invalid})
 

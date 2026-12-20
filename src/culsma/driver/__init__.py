@@ -1,7 +1,12 @@
-"""Driver HAL interfaces and implementations."""
+"""Language execution contracts with a lazily loaded simulation driver."""
 
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
-from culsma.driver.stub import StubDriver
+__all__ = ["StubDriver"]
 
-__all__ = ["StubDriver", "HumanDriver", "RobotDriver"]
+
+def __getattr__(name: str):
+    if name != "StubDriver":
+        raise AttributeError(name)
+    from .stub import StubDriver
+
+    globals()[name] = StubDriver
+    return StubDriver

@@ -1,7 +1,7 @@
 """Discover a whole-program execution plugin before starting language execution."""
 
 from importlib.metadata import entry_points
-from .models import ProgramExecutionRequest, ProgramExecutorPort, ProgramExecutionError
+from .interface import ProgramExecutionRequest, ProgramExecutorPort, ProgramExecutionError
 
 
 class ProgramExecutionInteractor:

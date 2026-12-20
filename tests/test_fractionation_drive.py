@@ -7,17 +7,14 @@ from unittest.mock import patch
 import pytest
 
 from culsma.domains.separation import CentrifugalDriveRule, validate_centrifugal_drive
-from culsma.driver.human import HumanDriver
-from culsma.driver.robot import RobotDriver
+from driver_doubles import StepRecorder, PreparedRecorder
 from culsma.driver.stub import StubDriver
-from culsma.driver.framework.mapping_core import normalize_step, value_to_text
-from culsma.driver.human_driver.translators import render_program_aware_separation_summary
+from culsma.runtime.material.args import call_arg_value
 from culsma.frontend.resolver import resolve_program
 from culsma.parser import parse
 from culsma.pipeline.compile import compile_ast
 from culsma.pipeline.external_boundary import DEFAULT_EXTERNAL_PARAMETER_NORMALIZER as NORMALIZER
 from culsma.pipeline.ir_nodes import IRQuantity
-from culsma.pipeline.plan_nodes import PlanStep
 from culsma.pipeline.typecheck import typecheck
 from culsma.pipeline.typecheck.expressions import DEFAULT_TYPECHECK_EXPRESSION_SERVICES as TYPES
 from culsma.pipeline.validate import validate
@@ -96,7 +93,7 @@ def test_fraction_drive_source_validation_through_binding(drive, code):
     assert (typed.ok if code is None else code in {item.code for item in typed.diagnostics})
 
 
-@pytest.mark.parametrize("driver_type", [StubDriver, HumanDriver, RobotDriver])
+@pytest.mark.parametrize("driver_type", [StubDriver, StepRecorder, PreparedRecorder])
 @pytest.mark.parametrize("form", ["scoped", "standalone", "group"])
 def test_fraction_drive_reaches_driver_and_preserves_allocations(driver_type, form):
     source = FIXTURE.read_text().replace("RBC: [0%, 0%, 100%]", "RBC: [0%, 1%, 99%]")
@@ -118,20 +115,13 @@ def test_fraction_drive_reaches_driver_and_preserves_allocations(driver_type, fo
     assert result.ok, result.diagnostics
     fractions = [call.args[0] for call in execute.call_args_list if call.args[0].op == "frac"]
     assert len(fractions) == 1
-    record = normalize_step(fractions[0])
-    assert {key: record.program_args["drive"][key] for key in ("kind", "value", "unit")} == {
+    drive = call_arg_value(fractions[0].args["program"], "drive")
+    assert {key: drive[key] for key in ("kind", "value", "unit")} == {
         "kind": "IRQuantity", "value": 1200, "unit": "g"}
-    assert record.env["thermal"]["value"] == 20
-    assert record.env["duration"]["value"] == 10
-    assert record.env["duration"]["unit"] == "min"
-    if driver_type in (HumanDriver, RobotDriver):
-        projection = driver.project_step(fractions[0])
-        if driver_type is HumanDriver:
-            assert value_to_text(record.program_args["drive"]) in projection.summary
-            assert projection.payload["program_args"]["drive"] == record.program_args["drive"]
-        else:
-            projected = projection.payload["semantic_args"]["program"]
-            assert f"drive={value_to_text(record.program_args['drive'])}" in projected
+    env = fractions[0].gate["env"]
+    assert env["thermal"]["value"] == 20
+    assert env["duration"]["value"] == 10
+    assert env["duration"]["unit"] == "min"
     material = result.state.artifacts["material_state"]
     for label in ("Upper", "Middle", "Lower"):
         actual_id = _container_id_by_label(material["containers"], label)
@@ -144,14 +134,6 @@ def test_fraction_drive_reaches_driver_and_preserves_allocations(driver_type, fo
                          for key, value in baseline.material_accounting.container_allocation(expected_id).items()}
         assert actual_lots == expected_lots
     assert replay_events(result.events).artifacts["material_state"] == material
-
-
-def test_fraction_summary_preserves_legacy_and_displays_supplied_drive():
-    args = [{"name": key, "value": value} for key, value in {"axis": "density", "order": "top_to_bottom", "bins": 3}.items()]
-    step = PlanStep("f", "frac", {"program": {"kind": "IRCall", "name": "density_gradient_program", "args": args}})
-    assert render_program_aware_separation_summary(normalize_step(step), "S") == "Collect 3 ordered fractions from S along the density axis (top_to_bottom)."
-    args.append({"name": "drive", "value": {"kind": "IRQuantity", "value": 1200, "unit": "g"}})
-    assert "at 1200g" in render_program_aware_separation_summary(normalize_step(step), "S")
 
 
 @pytest.mark.parametrize("setting,unit", [("1200g", "g"), ("4000rpm", "rpm")])
@@ -174,9 +156,10 @@ return result;
     with patch.object(driver, "execute", wraps=driver.execute) as execute:
         result = run(plan, driver)
     assert result.ok, result.diagnostics
-    record = normalize_step(next(call.args[0] for call in execute.call_args_list if call.args[0].op == "frac"))
-    assert record.program_args["drive"]["unit"] == unit
-    assert record.program_args["drive"]["value"] == (1200 if unit == "g" else 4000)
+    step = next(call.args[0] for call in execute.call_args_list if call.args[0].op == "frac")
+    drive = call_arg_value(step.args["program"], "drive")
+    assert drive["unit"] == unit
+    assert drive["value"] == (1200 if unit == "g" else 4000)
 
 
 def test_fraction_omitted_drive_has_no_invented_default():
@@ -184,8 +167,9 @@ def test_fraction_omitted_drive_has_no_invented_default():
     with patch.object(driver, "execute", wraps=driver.execute) as execute:
         result = run(_build_plan_from_source(FIXTURE.read_text()), driver)
     assert result.ok, result.diagnostics
-    record = normalize_step(next(call.args[0] for call in execute.call_args_list if call.args[0].op == "frac"))
-    assert "drive" not in record.program_args
+    step = next(call.args[0] for call in execute.call_args_list if call.args[0].op == "frac")
+    drive = call_arg_value(step.args["program"], "drive")
+    assert drive is None
 
 
 @pytest.mark.parametrize("drive", [0, -1, float("inf")])
