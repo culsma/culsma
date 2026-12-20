@@ -1,7 +1,7 @@
 """Portable host handoffs must survive a new interpreter without dispatching the prefix."""
 from copy import deepcopy
 import pytest
-from culsma.driver.interface import DriverResult, ExecutionStatus, GroupDriverResult, DriverCapabilities
+from culsma.driver.interface import DriverError, DriverResult, ExecutionStatus, GroupDriverResult, DriverCapabilities
 from culsma.driver.stub import StubDriver
 from culsma.runtime.context.checkpoint import RuntimeCheckpoint, CheckpointError
 from culsma.runtime.executor import run, RuntimeExecutor
@@ -60,6 +60,27 @@ def test_resume_nested_scope_without_revisiting_prior_iteration():
     assert result.state == expected.state
 
 
+def test_rejected_host_receipt_closes_nested_request_without_replaying_prefix():
+    plan, state = repeat_program()
+    initial = run(plan, Host(), state)
+    pending = RuntimeExecutor.resume(initial.state, Host(), step_id="R.i0.A", receipt=DriverResult(True, "DONE"))
+    codec = RuntimeCheckpoint()
+    restored = codec.restore_context(codec.export_context(pending.state))
+    host = Host()
+    failure = DriverResult.from_status(ExecutionStatus.REJECTED, "REFUSED", {"evidence_refs": ["e1"]},
+                                       error=DriverError("OFFLINE", phase="dispatch"))
+    result = RuntimeExecutor.resume(restored, host, step_id="R.i1.A", receipt=failure)
+    assert not result.ok and not host.requests
+    assert result.awaiting_host is None and result.state.continuation is None
+    assert result.state.step_status["R.i0.A"] == "completed"
+    assert result.state.step_status["R.i1.A"] == result.state.step_status["R"] == "failed"
+    assert result.state.step_status["B"] == "skipped"
+    event, = (e for e in result.events if e.kind == "STEP_FAILED" and e.step_id == "R.i1.A")
+    assert event.payload["driver_status"] == "rejected"
+    assert event.payload["driver_error"]["code"] == "OFFLINE"
+    assert event.payload["driver_payload"]["evidence_refs"] == ["e1"]
+
+
 def test_invalid_receipt_or_version_cannot_move_cursor():
     plan, state = repeat_program()
     pending = run(plan, Host(), state)
@@ -67,6 +88,7 @@ def test_invalid_receipt_or_version_cannot_move_cursor():
     snapshot = codec.export_context(pending.state)
     for identity, response in [("wrong", DriverResult(True, "DONE")),
             (pending.awaiting_host, DriverResult.from_status(ExecutionStatus.ACCEPTED, "NOT_DONE")),
+            (pending.awaiting_host, DriverResult.from_status(ExecutionStatus.UNKNOWN, "UNCONFIRMED")),
             (pending.awaiting_host, DriverResult(True, "DONE", {"receipt": {"step_id": "wrong"}}))]:
         with pytest.raises(ValueError, match="RT_RESUME"):
             RuntimeExecutor.resume(state, Host(), step_id=identity, receipt=response)
