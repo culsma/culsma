@@ -1,0 +1,28 @@
+{
+  "reference": "05_operation_vocabulary_and_call_contracts.md §6.3.20.4",
+  "allowed_on": {
+    "DROPWISE": ["mutation"],
+    "SPREAD": ["mutation"],
+    "PRESERVE_BOUNDARY": ["mutation", "sep", "frac"],
+    "PRESERVE_LAYERING": ["mutation", "sep", "frac"],
+    "PRESERVE_FRACTION_ORDER": ["sep", "frac"],
+    "ASEPTIC": ["mutation", "agit", "sep", "img", "ecp", "phy", "stream"],
+    "LOW_CARRYOVER": ["mutation", "sep", "img", "ecp", "phy", "stream"],
+    "CROSS_CONTAM_CONTROL": ["mutation", "agit", "sep", "img", "ecp", "phy", "stream"],
+    "GENTLE": ["mutation", "agit", "sep", "frac", "stream", "env_hold"],
+    "AVOID_RESUSPENSION": ["mutation", "sep", "frac"],
+    "AVOID_SHEAR": ["mutation", "sep", "frac", "stream"],
+    "PRESERVE_VIABILITY": ["mutation", "stream"],
+    "COLD_CHAIN": ["mutation", "agit", "sep", "frac", "img", "ecp", "phy", "stream", "env_hold"],
+    "DARK_PROTECTED": ["mutation", "agit", "img", "ecp", "phy", "stream", "env_hold"],
+    "SEALED": ["env_hold"],
+    "CONTROLLED_ATMOSPHERE": ["mutation", "agit", "img", "ecp", "phy", "stream", "env_hold"],
+    "HIGH_PRECISION": ["mutation", "sep", "frac", "ecp", "phy"],
+    "LOW_LOSS": ["mutation", "sep", "frac", "ecp", "phy"],
+    "QUANTITATIVE_RECOVERY": ["mutation", "sep", "frac"],
+    "STABILIZED_READING": ["img", "ecp", "phy"],
+    "LOW_NOISE": ["img", "ecp", "phy"],
+    "NONINVASIVE": ["img", "ecp", "phy"],
+    "CUSTOMIZED": ["mutation", "sep", "frac", "img", "ecp", "phy", "stream"]
+  }
+}
