@@ -21,7 +21,9 @@ paper's evaluation.
 
 ## Install
 
-Install the latest release from PyPI.
+This checkout targets 1.0.13rc1. Install the candidate from its local wheel
+in a separate environment. For the latest stable release from PyPI, run the
+following command.
 
 ```bash
 python -m pip install culsma

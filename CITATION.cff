@@ -1,8 +1,7 @@
 cff-version: 1.2.0
 message: "If you cite or rely on the Culsma reference implementation, please cite this software release."
 title: "Culsma: Public Reference Implementation"
-version: "1.0.12"
-date-released: "2026-12-12"
+version: "1.0.13rc1"
 license: "Apache-2.0"
 url: "https://culsma.dev/"
 repository-code: "https://github.com/culsma/culsma"

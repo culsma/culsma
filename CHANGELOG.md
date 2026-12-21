@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.13rc1 — Local candidate
 
 ### Changed
 
@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- Check constraint applicability against the Reference before evaluating
+  device-specific support in the host or driver.
 - Saved execution contexts preserve the identity of language enum values,
   including registered extensions. A suspended step can resume with its
   original typed parameters.
