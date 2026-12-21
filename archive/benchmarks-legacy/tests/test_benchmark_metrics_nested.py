@@ -692,7 +692,7 @@ Main(score = fixture.result.score);
             x.derive()
 
     def test_nested_case04_full_plan_and_raw_records(self):
-        source = (Path(__file__).resolve().parents[1]/'cases/04/protocol.culs').read_text()
+        source = (Path(__file__).parent / 'fixtures/04/protocol.culs').read_text()
         x = NestedExtractor(self.capture(source, 10, 'SandwichELISA'))
         out = x.derive()
         c = out['material_state_continuity.json']

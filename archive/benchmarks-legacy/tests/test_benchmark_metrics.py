@@ -18,13 +18,14 @@ SPEC = importlib.util.spec_from_file_location("benchmark_metrics", SCRIPT)
 metrics = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = metrics
 SPEC.loader.exec_module(metrics)
-# Keep the seven-step legacy metric fixture independent of current annotations.
-CASE = Path(__file__).parent / "fixtures" / "00"
-PLATE_CASE = SCRIPT.parent.parent / "cases" / "04"
+# Each legacy profile pins its source by hash. Case 04 comes from 28854fe.
+FIXTURES = Path(__file__).parent / "fixtures"
+CASE = FIXTURES / "00"
+PLATE_CASE = FIXTURES / "04"
 
 
 def fixture_config(case):
-    return metrics.read_json(Path(__file__).parent / "fixtures" / ("legacy-profile-" + case.name + ".json"))
+    return metrics.read_json(FIXTURES / ("legacy-profile-" + case.name + ".json"))
 
 
 def capture_fixture(case, python, destination):
